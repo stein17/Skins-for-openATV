@@ -1,0 +1,130 @@
+name: FullNight IPK build and release
+
+on:
+  push:
+    branches: [python3]
+    paths:
+      - 'PLi-FullNight-FHD-stein17-Mod/**'
+      - 'PLi-FullNight-WQHD-stein17-Mod/**'
+      - '.github/workflows/fullnight-ipk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fullnight-ipk-python3
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/python3'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout skin sources
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            PLi-FullNight-FHD-stein17-Mod
+            PLi-FullNight-WQHD-stein17-Mod
+          persist-credentials: false
+
+      - name: Validate and build both IPKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+          import tempfile
+          import xml.etree.ElementTree as ET
+
+          root = pathlib.Path.cwd()
+          out = root / "dist"
+          out.mkdir()
+          run = os.environ["GITHUB_RUN_NUMBER"]
+          notes = ["Source commit: " + os.environ["GITHUB_SHA"], "Build: " + run, ""]
+          for variant in ("FHD", "WQHD"):
+              skin = f"PLi-FullNight-{variant}-stein17-Mod"
+              source = root / skin
+              expected = f"enigma2-plugin-skins-plifullnight{variant.lower()}-stein17-mod"
+              assert (source / "usr/share/enigma2" / skin / "skin.xml").is_file()
+              with tempfile.TemporaryDirectory() as tmp:
+                  stage = pathlib.Path(tmp)
+                  control = stage / "control"
+                  data = stage / "data"
+                  shutil.copytree(source / "control", control)
+                  shutil.copytree(source / "usr", data / "usr")
+                  # Two repository preview images are not receiver payload.
+                  for name in ("ChatGPT-Bild 27. Nov. 2026, 08_51_49-1.png",
+                               "ChatGPT-Bild 27. Nov. 2026, 08_51_50-2.png"):
+                      (data / "usr/share/enigma2" / name).unlink(missing_ok=True)
+                  for p in (data / "usr").rglob("*"):
+                      if p.is_file():
+                          if p.suffix == ".xml":
+                              ET.parse(p)
+                          elif p.suffix == ".py":
+                              ast.parse(p.read_bytes(), filename=str(p))
+                  text = (control / "control").read_text()
+                  fields = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+                  assert fields["Package"] == expected
+                  assert fields["Architecture"] == "all"
+                  base = fields["Version"]
+                  assert re.fullmatch(r"[0-9][A-Za-z0-9.+~:-]*", base), base
+                  version = base + ".git" + run
+                  (control / "control").write_text(re.sub(r"(?m)^Version: .+$", "Version: " + version, text))
+                  for line in (control / "conffiles").read_text().splitlines():
+                      if line.strip():
+                          assert (data / line.strip().lstrip("/")).is_file(), line
+                  for script in ("postinst", "postrm"):
+                      path = control / script
+                      path.chmod(0o755)
+                      subprocess.run(["sh", "-n", str(path)], check=True)
+                  (stage / "debian-binary").write_text("2.0\n")
+                  for name in ("control", "data"):
+                      subprocess.run(["tar", "--owner=0", "--group=0", "--numeric-owner",
+                                      "-czf", str(stage / (name + ".tar.gz")),
+                                      "-C", str(stage / name), "."], check=True)
+                  ipk = out / f"fullnight-{variant.lower()}.ipk"
+                  subprocess.run(["ar", "rc", str(ipk), "debian-binary", "control.tar.gz", "data.tar.gz"],
+                                 cwd=stage, check=True)
+                  subprocess.run(["ar", "t", str(ipk)], check=True)
+                  notes.append(f"- {variant}: {expected} {version}")
+                  print(f"Built {ipk.name}: {version}, {ipk.stat().st_size} bytes")
+          (out / "release-notes.txt").write_text("\n".join(notes) + "\n")
+          PY
+          (cd dist && sha256sum fullnight-fhd.ipk fullnight-wqhd.ipk > SHA256SUMS.txt)
+
+      - name: Publish archive and stable download URLs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          archive="fullnight-build-${GITHUB_RUN_NUMBER}"
+          current="fullnight-current"
+          assets=(dist/fullnight-fhd.ipk dist/fullnight-wqhd.ipk dist/SHA256SUMS.txt)
+          if gh release view "$archive" >/dev/null 2>&1; then
+            gh release upload "$archive" "${assets[@]}" --clobber
+          else
+            gh release create "$archive" "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "FullNight build ${GITHUB_RUN_NUMBER}" --notes-file dist/release-notes.txt --latest=false
+          fi
+          if gh release view "$current" >/dev/null 2>&1; then
+            previous="$(gh release view "$current" --json body --jq .body | sed -n 's/^Build: \([0-9][0-9]*\)$/\1/p' | head -n 1)"
+            if [[ "$previous" =~ ^[0-9]+$ ]] && (( previous > GITHUB_RUN_NUMBER )); then
+              echo "A newer build is already published; keeping it."
+              exit 0
+            fi
+            gh release upload "$current" "${assets[@]}" --clobber
+            gh release edit "$current" --notes-file dist/release-notes.txt --latest=false
+          else
+            gh release create "$current" "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "PLi FullNight FHD / WQHD - aktuelle IPKs" \
+              --notes-file dist/release-notes.txt --latest=false
+          fi
