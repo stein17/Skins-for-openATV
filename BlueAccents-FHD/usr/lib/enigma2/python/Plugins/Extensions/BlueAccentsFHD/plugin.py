@@ -8,14 +8,15 @@
 #source code of your modifications.
 
 
-# for localized messages
-from __future__ import absolute_import
-from __future__ import print_function
-from .__init__ import _
+from __future__ import absolute_import, print_function
+from os import chdir, listdir, makedirs, mkdir, path, remove, rename, symlink, system
+import shutil
 
 from enigma import eTimer
+
+from Tools import Notifications
 from Components.ActionMap import ActionMap
-from Components.config import config, getConfigListEntry, ConfigSubsection, ConfigSelection, ConfigYesNo, NoSave, ConfigNothing, ConfigNumber
+from Components.config import ConfigNothing, ConfigNumber, ConfigSelection, ConfigSubsection, ConfigYesNo, NoSave, config, getConfigListEntry
 from Components.ConfigList import ConfigListScreen
 from Components.Label import Label
 from Components.MenuList import MenuList
@@ -29,11 +30,10 @@ from Screens.Screen import Screen
 from Screens.Standby import TryQuitMainloop
 from Tools.Directories import *
 from Tools.LoadPixmap import LoadPixmap
-from Tools.WeatherID import get_woeid_from_yahoo
-from Tools import Notifications
 from Tools.Notifications import AddPopup
-from os import listdir, remove, rename, system, path, symlink, chdir, makedirs, mkdir
-import shutil
+from Tools.WeatherID import get_woeid_from_yahoo
+
+from .__init__ import _
 
 cur_skin = config.skin.primary_skin.value.replace('/skin.xml', '')
 
@@ -52,11 +52,13 @@ def Plugins(**kwargs):
 
 
 def main(session, **kwargs):
-    if config.skin.primary_skin.value == "BlueAccents-FHD/skin.xml":
-        session.open(BlueAccents_Config)
-    else:
-        AddPopup(_('Please activate BlueAccents FHD Skin before run the Config Plugin'), type=MessageBox.TYPE_ERROR, timeout=10)
-        return []
+	global cur_skin
+	if config.skin.primary_skin.value == "BlueAccents-FHD/skin.xml":
+		cur_skin = "BlueAccents-FHD"
+		session.open(BlueAccents_Config)
+	else:
+		AddPopup(_('Please activate BlueAccents FHD Skin before run the Config Plugin'), type=MessageBox.TYPE_ERROR, timeout=10)
+		return []
 
 
 def isInteger(s):
