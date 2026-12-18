@@ -1749,7 +1749,7 @@ self["config"].l.setSeperation(int(300 * factor))</applet>
 		<applet type="onLayoutFinish">
 # this should be factored out into some helper code,but currently demonstrates applets.
 from __future__ import division
-from enigma import eSize, ePoint, getDesktop, eRectangle, gFont
+from enigma import eSize, ePoint, getDesktop, eRectangle, eLabel, gFont
 from Tools.TextBoundary import getTextBoundarySize
 #orgwidth = self.instance.size().width()
 #orgheight = self.instance.size().height()
@@ -1866,6 +1866,17 @@ self.instance.move(ePoint(int(deskwidth - newwidth)//2,int(deskheight - newheigh
 for x in self.additionalWidgets:
 	if isinstance(x.instance, eRectangle):
 		x.instance.resize(eSize(*wsize))
+	elif isinstance(x.instance, eLabel):
+		pos = x.instance.position()
+		if pos.x() == 0 and pos.y() == 0:
+			# title_bg
+			x.instance.resize(eSize(newwidth, 133))
+		elif pos.x() == 13 and pos.y() == 145:
+			# setup_bg
+			x.instance.resize(eSize(newwidth - 26, max(1, newheight - 147)))
+		elif pos.x() == 13 and pos.y() == 129:
+			# title_line
+			x.instance.resize(eSize(newwidth - 26, 4))
 		</applet>
 	</screen>
 	<screen name="MessageBox" position="480,320" size="1600,800" zPosition="10" title="Message" flags="wfNoBorder" backgroundColor="transparent">
