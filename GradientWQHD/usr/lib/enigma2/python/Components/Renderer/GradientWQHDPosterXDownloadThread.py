@@ -182,8 +182,8 @@ def _force_tv_hint_if_episodic(hint, raw_title):
 # ------------------------------------------------------------
 # Image sanity helpers
 # ------------------------------------------------------------
-MAX_POSTER_BYTES = 10 * 1024 * 1024  # 10 MB
-MAX_POSTER_PIXELS = 25_000_000
+MAX_POSTER_BYTES = 3 * 1024 * 1024  # 3 MiB
+MAX_POSTER_PIXELS = 6_000_000
 
 def _get_image_size(path):
     try:
@@ -619,63 +619,56 @@ def clean_recursive(regexStr="", replaceStr="", eventTitle=""):
     return clean_name
 
 
-def _load_custom_api_keys():
-    """Load custom API keys from skin folder (called once at module level and on demand).
-    Only private keys from the active skin folder are used.
-    Supports both thetvdbkey (UUID v4) and thetvdbkey_legacy (32-hex) separately.
-    """
-    global tmdb_api, omdb_api, fanart_api, thetvdbkey, my_cur_skin
-    try:
-        sd = "/usr/share/enigma2/{}".format(cur_skin)
-        skin_paths = {
-            "tmdb_api":    [
-                os.path.join(sd, "tmdbkey"),
-                os.path.join(sd, "apikey"),
-            ],
-            "omdb_api":    [os.path.join(sd, "omdbkey")],
-            "fanart_api":  [os.path.join(sd, "fanartkey")],
-            # UUID v4 key is stored in thetvdbkey; legacy 32-hex in thetvdbkey_legacy
-            "thetvdbkey":  [
-                os.path.join(sd, "thetvdbkey"),
-            ],
-            "thetvdbkey_legacy": [
-                os.path.join(sd, "thetvdbkey_legacy"),
-            ],
-        }
-        loaded_any = False
-        for key, paths in skin_paths.items():
-            for path in (paths or []):
-                if os.path.exists(path):
-                    try:
-                        with open(path, "r") as f:
-                            value = (f.read() or "").strip()
-                    except Exception:
-                        value = ""
-                    if not value:
-                        continue
-                    if key == "tmdb_api":
-                        tmdb_api = value
-                    elif key == "omdb_api":
-                        omdb_api = value
-                    elif key == "fanart_api":
-                        fanart_api = value
-                    elif key == "thetvdbkey":
-                        thetvdbkey = value
-                    elif key == "thetvdbkey_legacy":
-                        # Only override thetvdbkey with legacy key if no UUID key is set
-                        if not _is_tvdb_uuid_key(thetvdbkey):
-                            thetvdbkey = value
-                    loaded_any = True
-                    break
-        my_cur_skin = True if loaded_any else None
-    except Exception:
-        my_cur_skin = None
+_key_lock = threading.Lock()
+_last_key_read = None
+_last_tvdb_pin = None
 
 
-try:
-    _load_custom_api_keys()
-except Exception:
-    my_cur_skin = None
+def _load_custom_api_keys(force=True):
+    global tmdb_api, omdb_api, fanart_api, thetvdbkey, thetvdbkey_legacy, my_cur_skin
+    global _last_key_read, _last_tvdb_pin, _TVDB_V4_TOKEN, _TVDB_V4_TOKEN_TS
+    with _key_lock:
+        now = time.monotonic()
+        if not force and _last_key_read is not None and now - _last_key_read < 5:
+            return
+        folder = _tvdb_skin_dir()
+
+        def read(name):
+            try:
+                with open(os.path.join(folder, name), 'r', encoding='utf-8-sig') as f:
+                    return f.read().strip()
+            except (OSError, UnicodeError):
+                return ''
+
+        tmdb_api = read('tmdbkey') or read('apikey')
+        omdb_api = read('omdbkey')
+        fanart_api = read('fanartkey')
+        current = read('thetvdbkey')
+        legacy = read('thetvdbkey_legacy')
+        pin = read('thetvdbpin')
+        if _is_tvdb_hex32_key(current):
+            legacy = current
+        if not current and _is_tvdb_hex32_key(legacy):
+            current = legacy
+        if current != thetvdbkey or pin != _last_tvdb_pin:
+            _TVDB_V4_TOKEN, _TVDB_V4_TOKEN_TS = None, 0
+        thetvdbkey, thetvdbkey_legacy = current, legacy
+        _last_tvdb_pin = pin
+        my_cur_skin = any((tmdb_api, omdb_api, fanart_api, current, legacy))
+        if 'API_KEYS' in globals():
+            API_KEYS.update(tmdb_api=tmdb_api, omdb_api=omdb_api,
+                            tvdb_api=current, fanart_api=fanart_api)
+        _last_key_read = now
+        if force:
+            return '[AutoDB] Key files: ' + ', '.join(
+                name + ('=present' if value else '=missing')
+                for name, value in (('TMDb', tmdb_api), ('OMDb', omdb_api),
+                                    ('TVDb v4', _is_tvdb_uuid_key(current)),
+                                    ('TVDb legacy', _is_tvdb_hex32_key(legacy)),
+                                    ('Fanart', fanart_api)))
+
+
+_load_custom_api_keys()
 
 
 def get_tmdb_api_key():
@@ -812,30 +805,183 @@ def try_upgrade_poster_from_info(title, out_path):
     except Exception:
         return False
 
-def _download_file_simple(url, out_path, timeout=(3.05, 6)):
-    """Kleiner Downloader fuer load_poster_from_json (ohne Thread-Objekt)."""
-    try:
-        headers = {'User-Agent': getRandomUserAgent()}
-        r = requests.get(url, headers=headers, stream=True, timeout=timeout)
-        if r.status_code != 200:
-            return False
+# Shared by the live queue, AutoDB and cached poster URLs.
+# Both worker modules share one lock, regardless of renderer import order.
+import Components.Renderer as _renderer_package
+# AutoDB v4: scope diagnostic counters to the current worker, never the live queue.
+_scan_state = threading.local()
+
+
+def _ram_values():
+    # Kernel values are in KiB. Never substitute MemFree for MemAvailable.
+    fields = {}
+    for path, wanted in (('/proc/meminfo', ('MemAvailable', 'MemFree', 'SwapFree')),
+                         ('/proc/self/status', ('VmRSS',))):
         try:
-            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            with open(path, 'r') as src:
+                for line in src:
+                    name, _, value = line.partition(':')
+                    if name in wanted:
+                        fields[name] = int(value.split()[0])
+        except (OSError, ValueError, IndexError):
+            pass
+    return fields
+
+
+def _mib(kib):
+    return 'n/a' if kib is None else '%.1f' % (kib / 1024.0)
+
+
+class _ScanStats:
+    def __init__(self, logger):
+        self.logger = logger
+        self.stop = threading.Event()
+        self.counts = dict(header=0, stream=0, dimensions=0, pixels=0, pillow=0,
+                           shape=0, invalid=0)
+        self.samples = 0
+        self.minimum = self.peak = None
+        self.last = 0
+        self.last_low = None
+        self.worker = None
+
+    def emit(self, line):
+        try:
+            self.logger(line)
         except Exception:
             pass
-        tmp = out_path + '.tmp'
-        with open(tmp, 'wb') as f:
-            for chunk in r.iter_content(1024 * 64):
-                if chunk:
-                    f.write(chunk)
-        os.replace(tmp, out_path)
-        if _image_too_large(out_path):
-            _remove_silent(out_path)
-            return False
-        return True
+
+    def sample(self, phase):
+        try:
+            fields = _ram_values()
+            avail, rss = fields.get('MemAvailable'), fields.get('VmRSS')
+            if avail is not None:
+                self.minimum = avail if self.minimum is None else min(self.minimum, avail)
+            if rss is not None:
+                self.peak = rss if self.peak is None else max(self.peak, rss)
+            self.samples += 1
+            now = time.monotonic()
+            low = avail is not None and (self.last_low is None or avail <= self.last_low - 16384)
+            if phase == 'sample' and not low and now - self.last < 60:
+                return
+            self.last = now
+            self.last_low = self.minimum
+            self.emit('[RAM v4] %s MiB MemAvailable=%s MemFree=%s SwapFree=%s E2_RSS=%s min_available=%s max_E2_RSS=%s samples=%d' %
+                      (phase, _mib(avail), _mib(fields.get('MemFree')), _mib(fields.get('SwapFree')),
+                       _mib(rss), _mib(self.minimum), _mib(self.peak), self.samples))
+        except Exception:
+            pass
+
+    def poll(self):
+        while not self.stop.wait(2.0):
+            self.sample('sample')
+
+    def __enter__(self):
+        _scan_state.stats = self
+        self.sample('start')
+        try:
+            thread = threading.Thread(target=self.poll, name='AutoDB-RAM', daemon=True)
+            thread.start()
+            self.worker = thread
+        except Exception:
+            self.emit('[RAM v4] periodic sampling unavailable')
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        _scan_state.stats = None
+        self.stop.set()
+        if self.worker is not None:
+            self.worker.join(timeout=3)
+        self.sample('end' if exc_type is None else 'interrupted')
+        size = sum(self.counts[k] for k in ('header', 'stream', 'dimensions', 'pixels', 'pillow'))
+        self.emit('[IMAGE v4] summary oversized=%d %s' %
+                  (size, ' '.join('%s=%d' % item for item in self.counts.items())))
+
+
+def _reject_image(reason, detail):
+    stats = getattr(_scan_state, 'stats', None)
+    if stats is not None:
+        stats.counts[reason] += 1
+        stats.emit('[IMAGE v4] rejected reason=%s %s' % (reason, detail))
+    return False
+
+
+def _open_checked_image(source):
+    try:
+        return Image.open(source)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        _reject_image('pillow', 'decoder size limit')
+        raise
+    except (OSError, ValueError, SyntaxError):
+        _reject_image('invalid', 'unreadable image header')
+        raise
+
+
+_gradient_image_lock = vars(_renderer_package).setdefault("_gradient_fhd_image_lock", threading.Lock())
+_poster_lock = _gradient_image_lock
+
+
+def _bounded_poster_url(url):
+    if re.match(r'https?://(?:m\.media-amazon\.com|[^/]+\.media-imdb\.com)/', url, re.I):
+        return re.sub(r'\._V1_[^/?]*?(\.(?:jpg|jpeg|png|webp))(?=\?|$)',
+                      r'._V1_UY500_\1', url, flags=re.I)
+    return url
+
+
+def _write_poster(source, path, bounds):
+    import tempfile
+    folder = os.path.dirname(path) or '.'
+    os.makedirs(folder, exist_ok=True)
+    with _open_checked_image(source) as img:
+        w, h = img.size
+        # Reject before load(), convert() or resize(), even for tiny compressed files.
+        if w * h > MAX_POSTER_PIXELS:
+            return _reject_image('pixels', 'size=%dx%d pixels=%d limit=%d' % (w, h, w*h, MAX_POSTER_PIXELS))
+        if min(w, h) < 1 or max(w, h) > 8192:
+            return _reject_image('dimensions', 'size=%dx%d max_side=8192' % (w, h))
+        img.thumbnail(bounds, ANTIALIAS)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                tmp = out.name
+                if img.mode == 'RGB':
+                    img.save(out, format='JPEG', quality=90, optimize=True)
+                else:
+                    with img.convert('RGB') as rgb:
+                        rgb.save(out, format='JPEG', quality=90, optimize=True)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+            tmp = None
+            return True
+        finally:
+            if tmp:
+                _remove_silent(tmp)
+
+
+def _download_poster(url, path, headers, timeout):
+    import io
+    try:
+        with _poster_lock, io.BytesIO() as data:
+            with requests.get(_bounded_poster_url(url), headers=headers,
+                              stream=True, timeout=timeout) as response:
+                if response.status_code != 200:
+                    return False
+                if int(response.headers.get('Content-Length') or 0) > MAX_POSTER_BYTES:
+                    return _reject_image('header', 'bytes=%d limit=%d' % (int(response.headers.get('Content-Length') or 0), MAX_POSTER_BYTES))
+                for chunk in response.iter_content(65536):
+                    if data.tell() + len(chunk) > MAX_POSTER_BYTES:
+                        return _reject_image('stream', 'bytes=%d limit=%d' % (data.tell() + len(chunk), MAX_POSTER_BYTES))
+                    data.write(chunk)
+            data.seek(0)
+            return _write_poster(data, path, (MAX_POSTER_W, MAX_POSTER_H))
     except Exception:
         return False
 
+
+def _download_file_simple(url, out_path, timeout=(3.05, 6)):
+    try:
+        return _download_poster(url, out_path, {'User-Agent': getRandomUserAgent()}, timeout)
+    except Exception:
+        return False
 
 
 # ==========================
@@ -1327,7 +1473,8 @@ def load_poster_from_json(title, target1, target2=None):
                 data = json.load(open(jf))
                 url = data.get('poster_url') or data.get('url') or ''
                 if url:
-                    _download_file_simple(url, target1)
+                    if not _download_file_simple(url, target1):
+                        continue
                     if target2 and target2 != target1:
                         _download_file_simple(url, target2)
                     return True
@@ -1344,7 +1491,8 @@ def load_poster_from_json(title, target1, target2=None):
                 poster_path = data.get('poster_path') or data.get('Poster') or ''
                 if poster_path:
                     url = 'https://image.tmdb.org/t/p/w780' + poster_path
-                    _download_file_simple(url, target1)
+                    if not _download_file_simple(url, target1):
+                        continue
                     if target2 and target2 != target1:
                         _download_file_simple(url, target2)
                     return True
@@ -1568,6 +1716,12 @@ def generate_search_variants(title):
 
 
 class GradientWQHDPosterXDownloadThread(threading.Thread):
+    def monitor_scan(self):
+        return _ScanStats(self.logAutoDB)
+
+    def refresh_key_status(self):
+        return _load_custom_api_keys(force=True)
+
     def __init__(self):
         threading.Thread.__init__(self)
         _refresh_storage_paths(ensure=False)
@@ -1723,6 +1877,7 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
 
 
     def search_tmdb(self, dwn_poster, title, shortdesc, fulldesc, channel=None, slug_title=None):
+        _load_custom_api_keys(force=False)
         """TMDb poster search (harmonized with Backdrop scoring).
         
         Key points:
@@ -2129,6 +2284,7 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
 
 
     def search_tvdb(self, dwn_poster, title, shortdesc, fulldesc, channel=None, slug_title=None):
+        _load_custom_api_keys(force=False)
         ok_custom, msg_custom = self._try_custom_poster(dwn_poster, title, slug_title)
         if ok_custom:
             return True, msg_custom
@@ -2235,6 +2391,7 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
 
 
     def search_fanart(self, dwn_poster, title, shortdesc, fulldesc, channel=None, slug_title=None):
+        _load_custom_api_keys(force=False)
         ok_custom, msg_custom = self._try_custom_poster(dwn_poster, title, slug_title)
         if ok_custom:
             return True, msg_custom
@@ -2376,10 +2533,8 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
                 if not url:
                     return url
                 try:
-                    # Remove size modifiers to get a higher-quality image when possible
                     url = url.replace("\\u0026", "&").replace("\\u003d", "=").replace("\\/", "/")
-                    # Typical IMDb pattern: ...._V1_UX182_CR0,0,182,268_AL_.jpg -> ...._V1_.jpg
-                    url = re.sub(r'\._V1_.*?(\.(?:jpg|jpeg|png|webp))(?:\?.*)?$', r'._V1_\1', url, flags=re.IGNORECASE)
+                    url = _bounded_poster_url(url)
                 except Exception:
                     pass
                 return url
@@ -2944,9 +3099,6 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
 
 
     def savePoster(self, url, callback):
-###         print('000000000URLLLLL=', url)
-###         print('000000000CALLBACK=', callback)
-        import io
         AGENTS = ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/93.0.4577.82 Safari/537.36",
                   "Mozilla/5.0 (iPhone; CPU iPhone OS 14_4_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0.3 Mobile/15E148 Safari/604.1",
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/110.0",
@@ -2954,96 +3106,23 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/87.0.4280.141 Safari/537.36 Edge/87.0.664.75",
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.18363"]
         headers = {"User-Agent": choice(AGENTS)}
-        try:
-            response = get(url.encode(), headers=headers, timeout=(3.05, 6))
-            response.raise_for_status()
-
-            try:
-                os.makedirs(os.path.dirname(callback), exist_ok=True)
-            except Exception:
-                pass
-
-            img = Image.open(io.BytesIO(response.content or b''))
-            try:
-                img = img.convert('RGB')
-            except Exception:
-                pass
-
-            width, height = img.size
-            if width and height:
-                scale = min(float(MAX_POSTER_W) / float(width), float(MAX_POSTER_H) / float(height), 1.0)
-                new_width = max(1, int(round(width * scale)))
-                new_height = max(1, int(round(height * scale)))
-                if new_width != width or new_height != height:
-                    rimg = img.resize((new_width, new_height), ANTIALIAS)
-                    try:
-                        img.close()
-                    except Exception:
-                        pass
-                    img = rimg
-
-            img.save(callback, format='JPEG', quality=90, optimize=True)
-            try:
-                img.close()
-            except Exception:
-                pass
-            if _image_too_large(callback):
-                _remove_silent(callback)
-
-        except exceptions.RequestException as error:
-            try:
-                l = globals().get('logger', None)
-                if l:
-                    l.debug("download failed: %s", str(error))
-            except Exception:
-                pass
-        except Exception:
-            pass
+        if not _download_poster(url, callback, headers, (3.05, 6)):
+            return None
         return callback
 
     def resizePoster(self, dwn_poster):
         try:
             target = bisz if self.sizeb else isz
             self.sizeb = False
-
-            max_w, max_h = [int(x) for x in target.split(",")]
-            img = Image.open(dwn_poster)
-            try:
-                # Normalize orientation but keep portrait posters portrait.
-                try:
-                    img = img.convert("RGB")
-                except Exception:
-                    pass
-
-                width, height = img.size
-                if not width or not height:
-                    img.close()
+            bounds = tuple(int(x) for x in target.split(","))
+            with _poster_lock:
+                if os.path.getsize(dwn_poster) > MAX_POSTER_BYTES:
                     return
-
-                # Never upscale tiny files; only shrink when larger than target box.
-                scale = min(float(max_w) / float(width), float(max_h) / float(height), 1.0)
-                new_width = max(1, int(round(width * scale)))
-                new_height = max(1, int(round(height * scale)))
-
-                if new_width == width and new_height == height:
-                    img.save(dwn_poster, format="JPEG", quality=90, optimize=True)
-                else:
-                    rimg = img.resize((new_width, new_height), ANTIALIAS)
-                    try:
-                        rimg.save(dwn_poster, format="JPEG", quality=90, optimize=True)
-                    finally:
-                        try:
-                            rimg.close()
-                        except Exception:
-                            pass
-            finally:
-                try:
-                    img.close()
-                except Exception:
-                    pass
+                w, h = _get_image_size(dwn_poster)
+                if w > bounds[0] or h > bounds[1]:
+                    _write_poster(dwn_poster, dwn_poster, bounds)
         except Exception:
             pass
-
 
     def verifyPoster(self, posterfile):
         """Validate poster file exists, decodes, and is portrait-ish."""
@@ -3060,19 +3139,13 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
             except Exception:
                 return True
             try:
-                im = Image.open(posterfile)
-                im.verify()
+                with Image.open(posterfile) as im:
+                    w, h = im.size
+                    if not w or h < 1.05 * w:
+                        return False
+                    im.verify()
             except Exception:
                 return False
-            try:
-                im = Image.open(posterfile)
-                w, h = im.size
-                if not w or not h:
-                    return False
-                if float(h) / float(w) < 1.05:
-                    return False
-            except Exception:
-                pass
             return True
         except Exception:
             return False
@@ -3103,6 +3176,7 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
         return string
 
     def search_omdb(self, dwn_poster, title, shortdesc, fulldesc, channel=None, slug_title=None):
+        _load_custom_api_keys(force=False)
         # CUSTOM override (never expires)
         ok_custom, msg_custom = self._try_custom_poster(dwn_poster, title, slug_title)
         if ok_custom:
@@ -3121,7 +3195,8 @@ class GradientWQHDPosterXDownloadThread(threading.Thread):
                 data = response.json()
                 if 'Poster' in data and data['Poster'] != 'N/A':
                     poster_url = data['Poster']
-                    self.savePoster(poster_url, self.dwn_poster)
+                    if not self.savePoster(poster_url, self.dwn_poster):
+                        return False, "OMDb: poster download failed"
                     if DEBUG_POSTER:
                         print("OMDb poster queued:", poster_url)
                     return True, f"[SUCCESS poster: omdb] title {title_safe} => {poster_url}"

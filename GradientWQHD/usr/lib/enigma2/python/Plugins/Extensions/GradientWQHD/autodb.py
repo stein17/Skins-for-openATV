@@ -300,6 +300,43 @@ def _enrich_entries_with_names(entries):
     return changed
 
 
+_AUTODB_SETTINGS = '/etc/enigma2/gradientwqhd_autodb.json'
+
+
+def _read_autodb_modes():
+    import json
+    try:
+        with open(_AUTODB_SETTINGS, 'r') as src:
+            data = json.load(src)
+        if type(data['poster']) is bool and type(data['backdrop']) is bool:
+            return data['poster'], data['backdrop']
+    except FileNotFoundError:
+        return True, True
+    except Exception as error:
+        print('[GradientWQHD] AutoDB settings error:', error)
+    # A broken file must never silently re-enable a disabled scan.
+    return False, False
+
+
+def _store_autodb_modes(poster, backdrop):
+    import json
+    import tempfile
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(_AUTODB_SETTINGS), delete=False) as out:
+            tmp = out.name
+            json.dump({'poster': bool(poster), 'backdrop': bool(backdrop)}, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, _AUTODB_SETTINGS)
+        return True
+    except Exception as error:
+        print('[GradientWQHD] AutoDB save failed:', error)
+        if tmp:
+            _remove(tmp)
+        return False
+
+
 def _write_bouquet_file(entries):
     try:
         with open(BOUQUET_FILE, 'w') as f:
@@ -986,8 +1023,7 @@ class AutoDBManager(Screen):
         self['key_yellow'] = Button(tr('Start AutoDB', 'Start AutoDB'))
         self['key_blue'] = Button(tr('Info', 'Info'))
 
-        self.run_poster = True
-        self.run_backdrop = True
+        self.run_poster, self.run_backdrop = _read_autodb_modes()
 
         # Load persisted bouquet selection (poster_autodb_bouquets.txt).
         # If missing/empty, auto-discover bouquets from bouquets.tv and read the real display names
@@ -1174,14 +1210,14 @@ class AutoDBManager(Screen):
         self.session.open(AutoDBInfoScreen)
 
     def save(self):
-        if _write_bouquet_file(self.entries):
-            self.session.open(MessageBox, 'Gespeichert:\n%s' % BOUQUET_FILE, type=MessageBox.TYPE_INFO, timeout=4)
-        else:
+        if not _write_bouquet_file(self.entries):
             self.session.open(MessageBox, 'Fehler beim Speichern!\n%s' % BOUQUET_FILE, type=MessageBox.TYPE_ERROR, timeout=6)
+        elif not _store_autodb_modes(self.run_poster, self.run_backdrop):
+            self.session.open(MessageBox, 'Fehler beim Speichern!\n%s' % _AUTODB_SETTINGS, type=MessageBox.TYPE_ERROR, timeout=6)
+        else:
+            self.session.open(MessageBox, tr('AutoDB settings and bouquets saved.', 'AutoDB-Einstellungen und Bouquets gespeichert.'), type=MessageBox.TYPE_INFO, timeout=4)
 
     def confirm_start(self):
-        _write_bouquet_file(self.entries)
-
         if not self.run_poster and not self.run_backdrop:
             self.session.open(MessageBox, tr('Please enable at least Poster or Backdrop!', 'Bitte mindestens Poster oder Backdrop aktivieren!'), type=MessageBox.TYPE_ERROR, timeout=6)
             return
@@ -1209,6 +1245,10 @@ class AutoDBManager(Screen):
         if not ok:
             return
 
+        # Yellow starts a one-off scan without changing the saved night schedule.
+        if not _write_bouquet_file(self.entries):
+            self.session.open(MessageBox, 'Fehler beim Speichern!\n%s' % BOUQUET_FILE, type=MessageBox.TYPE_ERROR, timeout=6)
+            return
         # Start a fresh UI trace before importing either worker.  Do not clear
         # it later in WATCHER.start(), otherwise import failures disappear.
         _remove(UI_LOG)

@@ -414,10 +414,10 @@ class GradientWQHD_Config(Screen, ConfigListScreen):
         self["hint_yellow"] = Label(tr("Press YELLOW to select skinparts", "Gelbe Taste Drücken, um die Skinparts auszuwählen"))
         self["hint_menu_weather"] = Label(tr("Press MENU to configure weather", "Drücken Sie Menü, um das Wetter einzustellen"))
         self["hint_epg_autodb"] = Label(tr(
-            "Press EPG to open AutoDB. Press INFO to edit API keys.",
-            "Drücken Sie EPG, um AutoDB zu öffnen. INFO öffnet die API-Key-Einstellungen."
+            "EPG / HELP: AutoDB   |   INFO: API keys",
+            "EPG / HELP: AutoDB   |   INFO: API-Schlüssel"
         ))
-        self["setupActions"] = ActionMap(["SetupActions", "ColorActions", "HelpActions", "InfobarActions", "ChannelSelectEPGActions"],
+        self["setupActions"] = ActionMap(["SetupActions", "ColorActions", "HelpActions", "InfobarActions", "InfobarEPGActions"],
                 {
 
                         "green": self.keyGreen,
@@ -427,8 +427,8 @@ class GradientWQHD_Config(Screen, ConfigListScreen):
                         "cancel": self.cancel,
                         "ok": self.keyOk,
                         "menu": self.setWeather,
-                        "showEPGList": self.openAutoDB,
-                        "displayHelp": self.openApiKeys,
+                        "EPGPressed": self.openAutoDB,
+                        "displayHelp": self.openAutoDB,
                         "showEventInfo": self.openApiKeys,
                         "info": self.openApiKeys,
                                 }, -2)
