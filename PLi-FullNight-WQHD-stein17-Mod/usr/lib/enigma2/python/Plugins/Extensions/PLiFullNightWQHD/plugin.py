@@ -494,7 +494,7 @@ class PLiFullNightWQHDSetup(Screen, ConfigListScreen):
 		self["description"].setText(description)
 
 		accent_rgb = ACCENTS.get(config.plugins.PLiFullNightWQHD.accent.value, ACCENTS["gold"])
-		selected_rgb = "ffffff" if config.plugins.PLiFullNightWQHD.palette.value == "metrix" else SELECTED_TEXT_COLORS.get(config.plugins.PLiFullNightWQHD.selected_text.value, SELECTED_TEXT_COLORS["amber"])
+		selected_rgb = SELECTED_TEXT_COLORS.get(config.plugins.PLiFullNightWQHD.selected_text.value, SELECTED_TEXT_COLORS["amber"])
 		self._setPalettePreview(config.plugins.PLiFullNightWQHD.palette.value)
 		self._setColorPreview("accent_preview", accent_rgb)
 		self._setColorPreview("selected_preview", selected_rgb)
@@ -687,16 +687,15 @@ class PLiFullNightWQHDSetup(Screen, ConfigListScreen):
 			# Background transparency is no longer user-selectable; keep old settings
 			# compatible but normalize them to opaque on the next save.
 			config.plugins.PLiFullNightWQHD.transparency.value = "00"
-			metrix_mode = config.plugins.PLiFullNightWQHD.palette.value == "metrix"
 			write_channel_template_colors(
-service="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_service_selected.value,
-title="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_title_selected.value,
-title2="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_title2_selected.value,
-title3="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_title3_selected.value,
-short="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_short_selected.value,
-time="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_time_selected.value,
-remain="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_remain_selected.value,
-primetime="selected" if metrix_mode else config.plugins.PLiFullNightWQHD.channel_primetime_selected.value,
+				service=config.plugins.PLiFullNightWQHD.channel_service_selected.value,
+				title=config.plugins.PLiFullNightWQHD.channel_title_selected.value,
+				title2=config.plugins.PLiFullNightWQHD.channel_title2_selected.value,
+				title3=config.plugins.PLiFullNightWQHD.channel_title3_selected.value,
+				short=config.plugins.PLiFullNightWQHD.channel_short_selected.value,
+				time=config.plugins.PLiFullNightWQHD.channel_time_selected.value,
+				remain=config.plugins.PLiFullNightWQHD.channel_remain_selected.value,
+				primetime=config.plugins.PLiFullNightWQHD.channel_primetime_selected.value,
 			)
 			write_progress_theme(config.plugins.PLiFullNightWQHD.progress_style.value)
 			write_skinparts(parts)
