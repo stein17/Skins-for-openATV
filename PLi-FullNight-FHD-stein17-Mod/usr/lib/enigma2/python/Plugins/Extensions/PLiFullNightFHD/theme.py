@@ -143,7 +143,7 @@ def theme_updates(palette="original", transparency="00", gradients=True, accent=
 	"""
 	data = PALETTES.get(palette, PALETTES["original"])
 	accent_rgb = ACCENTS.get(accent, ACCENTS["gold"])
-	selected_rgb = "ffffff" if palette == "metrix" else SELECTED_TEXT_COLORS.get(selected_text, SELECTED_TEXT_COLORS["amber"])
+	selected_rgb = SELECTED_TEXT_COLORS.get(selected_text, SELECTED_TEXT_COLORS["amber"])
 
 	# Global palette rule: no setup-controlled background/surface color may
 	# be more transparent than #08xxxxxx. More opaque values such as #00/#06 stay.
