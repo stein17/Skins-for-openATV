@@ -884,6 +884,10 @@ else:
         pdb = Queue.LifoQueue()
 
 
+def _skip_weather_poster(title):
+    return re.fullmatch(r"wetter\s*/\s*info", str(title or "").strip(), re.I) is not None
+
+
 class PosterDB(GradientFHDPosterXDownloadThread):
     def __init__(self):
         GradientFHDPosterXDownloadThread.__init__(self)
@@ -911,6 +915,9 @@ class PosterDB(GradientFHDPosterXDownloadThread):
         self.logDB("[QUEUE] : Initialized")
         while True:
             canal = pdb.get()
+            if _skip_weather_poster(canal[2]):
+                pdb.task_done()
+                continue
             now = int(time.time())
             self.logDB("[QUEUE] : {} : {}-{} ({})".format(canal[0], canal[1], canal[2], canal[2]))
             # Use stable store slug derived from a canonical title (prevents duplicates)
@@ -1337,6 +1344,24 @@ threadDB.start()
 RUN_TRIGGER_FILE = '/tmp/run_poster_autodb'
 RUN_TRIGGER_FILE_ONCE = '/tmp/run_poster_autodb_once'
 
+_AUTODB_SETTINGS = '/etc/enigma2/gradientfhd_autodb.json'
+
+
+def _read_autodb_modes():
+    import json
+    try:
+        with open(_AUTODB_SETTINGS, 'r') as src:
+            data = json.load(src)
+        if type(data['poster']) is bool and type(data['backdrop']) is bool:
+            return data['poster'], data['backdrop']
+    except FileNotFoundError:
+        return True, True
+    except Exception as error:
+        print('[GradientFHD] AutoDB settings error:', error)
+    # A broken file must never silently re-enable a disabled scan.
+    return False, False
+
+
 class PosterAutoDB(GradientFHDPosterXDownloadThread):
         def __init__(self):
                 GradientFHDPosterXDownloadThread.__init__(self)
@@ -1393,6 +1418,7 @@ class PosterAutoDB(GradientFHDPosterXDownloadThread):
                 while True:
                         self.logAutoDB("[AutoDB] Waiting for next run window (00:00 / 05:00, local time)")
                         reason = self._wait_until_window_or_trigger()
+                        one_off = reason == 'trigger' and os.path.exists(RUN_TRIGGER_FILE_ONCE)
                         if reason == 'trigger':
                                 try:
                                         if os.path.exists(RUN_TRIGGER_FILE_ONCE):
@@ -1406,399 +1432,405 @@ class PosterAutoDB(GradientFHDPosterXDownloadThread):
                                         pass
                                 self.logAutoDB('[AutoDB] *** Triggered run requested ***')
 
+                        if not one_off and not _read_autodb_modes()[0]:
+                            self.logAutoDB("[AutoDB] Disabled in GradientFHD Config")
+                            time.sleep(60 if reason == "time" else 1)
+                            continue
                         self.logAutoDB("[AutoDB] *** Running ***")
-                        processed_slugs = set()
-                        # AUTO ADD NEW FILES - 1440 (24 hours ahead)
-                        try:
-                                active, total = build_apdb_for_autodb()
-                                self.logAutoDB('[AutoDB] Active bouquets: %s' % ', '.join(active))
-                                self.logAutoDB('[AutoDB] Total services in apdb: %d' % int(total))
-                                _write_autodb_progress('poster', 0, total, state='running')
-                        except Exception as e:
-                                self.logAutoDB('[AutoDB] APDB build error: %s' % e)
+                        with self.monitor_scan():
+                            self.logAutoDB(self.refresh_key_status())
+                            processed_slugs = set()
+                            # AUTO ADD NEW FILES - 1440 (24 hours ahead)
+                            try:
+                                    active, total = build_apdb_for_autodb()
+                                    self.logAutoDB('[AutoDB] Active bouquets: %s' % ', '.join(active))
+                                    self.logAutoDB('[AutoDB] Total services in apdb: %d' % int(total))
+                                    _write_autodb_progress('poster', 0, total, state='running')
+                            except Exception as e:
+                                    self.logAutoDB('[AutoDB] APDB build error: %s' % e)
 
-                        for _idx, service in enumerate(apdb.values()):
-                                # Stop support (requested by AutoDBManager)
-                                try:
-                                        if os.path.exists(STOP_AUTODB_FILE):
-                                                self.logAutoDB('[AutoDB] *** Stop requested ***')
-                                                break
-                                except Exception:
-                                        pass
+                            for _idx, service in enumerate(apdb.values()):
+                                    # Stop support (requested by AutoDBManager)
+                                    try:
+                                            if os.path.exists(STOP_AUTODB_FILE) or (not one_off and not _read_autodb_modes()[0]):
+                                                    self.logAutoDB('[AutoDB] *** Stop requested ***')
+                                                    break
+                                    except Exception:
+                                            pass
 
-                                _write_autodb_progress('poster', _idx + 1, total, state='running')
-                                try:
-                                        events = epgcache.lookupEvent(["IBDCTESX", (service, 0, -1, 1440)])
-                                        newfd = 0
-                                        newcn = None
-                                        stop_loop = False
-                                        for evt in events:
-                                                # Stop support (requested by AutoDBManager)
-                                                try:
-                                                        if os.path.exists(STOP_AUTODB_FILE):
-                                                                self.logAutoDB('[AutoDB] *** Stop requested ***')
-                                                                stop_loop = True
-                                                                break
-                                                except Exception:
-                                                        pass
-
-                                                canal = [None, None, None, None, None, None]
-                                                canal[0] = ServiceReference(service).getServiceName().replace("\xc2\x86", "").replace("\xc2\x87", "")
-                                                if evt[1] is None or evt[4] is None:
-                                                        continue
-                                                else:
-                                                        canal[1] = evt[1]
-                                                        canal[2] = evt[4]
-                                                        canal[3] = evt[5]
-                                                        canal[4] = evt[6]
-                                                        # Build query plan (DE -> ORIGINAL) + apply series rules for stable store_slug
-                                                        qv = {}
-                                                        try:
-                                                                qv = get_query_variants(canal[2], canal[4], canal[3])
-                                                        except Exception:
-                                                                qv = {}
-                                                        slug_title = (qv.get('slug_title') or canal[2] or '').strip()
-                                                        de_queries = qv.get('de_queries') or [slug_title or canal[2]]
-                                                        orig_queries = qv.get('orig_queries') or []
-                                                        canal[5] = (qv.get('base_slug') or get_store_slug(slug_title) or get_store_slug(canal[2]))
-                                                        store_slug = canal[5]
-                                                        if store_slug == "unknown":
-                                                                self.logAutoDB("[SKIP : slug] unknown for %s" % (canal[2] or ""))
-                                                                continue
-                                                        try:
-                                                                if store_slug in processed_slugs:
-                                                                        continue
-                                                                processed_slugs.add(store_slug)
-                                                        except Exception:
-                                                                pass
-                                                        try:
-                                                                self.store_slug = store_slug
-                                                        except Exception:
-                                                                pass
-                                                        dwn_poster = path_folder + store_slug + ".jpg"
-                                                        # --- CUSTOM poster override (highest priority) ---
-                                                        try:
-                                                                base = _storage_xtra_base()
-                                                                custom_dir = os.path.join(base, "custom", "poster")
-                                                                # candidate slugs: store_slug + base-title slug
-                                                                cand = []
-                                                                if store_slug:
-                                                                        cand.append(store_slug)
-                                                                try:
-                                                                        _rt = canal[2] or ""
-                                                                        _bt = _rt
-                                                                        for sep in [" - ", " – ", ":", " — "]:
-                                                                                if sep in _bt:
-                                                                                        _bt = _bt.split(sep, 1)[0]
-                                                                                        break
-                                                                        _bt_slug = _slugify(_bt)
-                                                                        if _bt_slug and _bt_slug not in cand:
-                                                                                cand.append(_bt_slug)
-                                                                except Exception:
-                                                                        pass
-                                                                custom_src = None
-                                                                custom_used_slug = None
-                                                                for _s in cand:
-                                                                        p = os.path.join(custom_dir, _s + ".jpg")
-                                                                        if os.path.exists(p) and os.path.getsize(p) > 0:
-                                                                                custom_src = p
-                                                                                custom_used_slug = _s
-                                                                                break
-                                                                if custom_src:
-                                                                        try:
-                                                                                shutil.copy2(custom_src, dwn_poster)
-                                                                        except Exception:
-                                                                                # fallback copy
-                                                                                try:
-                                                                                        with open(custom_src, "rb") as _fi, open(dwn_poster, "wb") as _fo:
-                                                                                                _fo.write(_fi.read())
-                                                                                except Exception:
-                                                                                        pass
-                                                                        _write_poster_info_debug(store_slug, {
-                                                                                "provider": "custom",
-                                                                                "custom_slug": custom_used_slug,
-                                                                                "custom_path": custom_src,
-                                                                                "updated": int(time.time())
-                                                                        })
-                                                                        os.utime(dwn_poster, (time.time(), time.time()))
-                                                                        continue
-                                                        except Exception:
-                                                                pass
-
-                                                        if os.path.exists(dwn_poster):
-                                                                if _poster_info_trusted(store_slug, canal[2]):
-                                                                        os.utime(dwn_poster, (time.time(), time.time()))
-                                                                        continue
-                                                                else:
-                                                                        try:
-                                                                                os.remove(dwn_poster)
-                                                                        except Exception:
-                                                                                pass
-                                                        # Prefer TMDb from /xtra/Info when available to keep Poster/Backdrop consistent
-                                                        info_used = False
-                                                        info_log = None
-                                                        info_url = None
-                                                        info_tmdb_id = None
-                                                        try:
-                                                            base = _storage_xtra_base()
-                                                            info_json = os.path.join(base, "Info", store_slug + ".json")
-                                                            poster_path = ""
-                                                            info_data = {}
-                                                            if os.path.exists(info_json):
-                                                                try:
-                                                                    info_data = json.load(open(info_json))
-                                                                except Exception:
-                                                                    info_data = {}
-                                                                poster_path = (info_data.get("poster_path") or "")
-                                                                if poster_path:
-                                                                    info_url = "https://image.tmdb.org/t/p/original" + poster_path
-                                                                    info_tmdb_id = info_data.get("tmdb_id") or info_data.get("id")
-                                                            pinfo = os.path.join(base, "poster_info", store_slug + ".json")
-                                                            src = None
-                                                            if os.path.exists(pinfo):
-                                                                try:
-                                                                    src = json.load(open(pinfo)).get("source")
-                                                                except Exception:
-                                                                    src = None
-                                                            if info_url:
-                                                                if (not os.path.exists(dwn_poster)) or (src not in ("tmdb", "tmdb_info")):
-                                                                    if try_upgrade_poster_from_info(store_slug, dwn_poster):
-                                                                        try:
-                                                                            os.utime(dwn_poster, (time.time(), time.time()))
-                                                                        except Exception:
-                                                                            pass
-                                                                        info_used = True
-                                                                        info_log = "[SUCCESS : tmdb] %s (via Info.json)" % (slug_title or canal[2])
-                                                                        newfd = newfd + 1
-                                                                elif os.path.exists(dwn_poster) and (src in ("tmdb", "tmdb_info")):
-                                                                    info_used = True
-                                                                    info_log = "[CACHE : tmdb] %s (via Info.json)" % (slug_title or canal[2])
-                                                        except Exception:
+                                    _write_autodb_progress('poster', _idx + 1, total, state='running')
+                                    try:
+                                            events = epgcache.lookupEvent(["IBDCTESX", (service, 0, -1, 1440)])
+                                            newfd = 0
+                                            newcn = None
+                                            stop_loop = False
+                                            for evt in events:
+                                                    # Stop support (requested by AutoDBManager)
+                                                    try:
+                                                            if os.path.exists(STOP_AUTODB_FILE):
+                                                                    self.logAutoDB('[AutoDB] *** Stop requested ***')
+                                                                    stop_loop = True
+                                                                    break
+                                                    except Exception:
                                                             pass
 
-                                                        # Provider order (AutoDB) with overrides + media_type heuristic
-                                                        self.logAutoDB('[QUEUE] : %s : %s-%s (%s)' % (canal[0], canal[1], canal[2], canal[5]))
-                                                        providers_tried = []
-                                                        import re as _re
-                                                        try:
-                                                                providers = (qv.get('providers_override') or get_provider_override(canal[2], canal[4], canal[3]) or [])
-                                                        except Exception:
-                                                                providers = []
-                                                        if not providers:
-                                                                mtype = _guess_media_type(canal[0], canal[2], canal[4], canal[3])
-                                                                if mtype == 'movie':
-                                                                        providers = ['tmdb', 'tvdb', 'fanart', 'imdb', 'google', 'omdb']
-                                                                else:
-                                                                        providers = ['tvdb', 'tmdb', 'fanart', 'imdb', 'google', 'omdb']
-                                                        # v17: Google opt-in only
-                                                        try:
-                                                                if 'google' in providers and not _allow_google():
-                                                                        providers = [p for p in providers if p != 'google']
-                                                        except Exception:
+                                                    canal = [None, None, None, None, None, None]
+                                                    canal[0] = ServiceReference(service).getServiceName().replace("\xc2\x86", "").replace("\xc2\x87", "")
+                                                    if evt[1] is None or evt[4] is None or _skip_weather_poster(evt[4]):
+                                                            continue
+                                                    else:
+                                                            canal[1] = evt[1]
+                                                            canal[2] = evt[4]
+                                                            canal[3] = evt[5]
+                                                            canal[4] = evt[6]
+                                                            # Build query plan (DE -> ORIGINAL) + apply series rules for stable store_slug
+                                                            qv = {}
+                                                            try:
+                                                                    qv = get_query_variants(canal[2], canal[4], canal[3])
+                                                            except Exception:
+                                                                    qv = {}
+                                                            slug_title = (qv.get('slug_title') or canal[2] or '').strip()
+                                                            de_queries = qv.get('de_queries') or [slug_title or canal[2]]
+                                                            orig_queries = qv.get('orig_queries') or []
+                                                            canal[5] = (qv.get('base_slug') or get_store_slug(slug_title) or get_store_slug(canal[2]))
+                                                            store_slug = canal[5]
+                                                            if store_slug == "unknown":
+                                                                    self.logAutoDB("[SKIP : slug] unknown for %s" % (canal[2] or ""))
+                                                                    continue
+                                                            try:
+                                                                    if store_slug in processed_slugs:
+                                                                            continue
+                                                                    processed_slugs.add(store_slug)
+                                                            except Exception:
+                                                                    pass
+                                                            try:
+                                                                    self.store_slug = store_slug
+                                                            except Exception:
+                                                                    pass
+                                                            dwn_poster = path_folder + store_slug + ".jpg"
+                                                            # --- CUSTOM poster override (highest priority) ---
+                                                            try:
+                                                                    base = _storage_xtra_base()
+                                                                    custom_dir = os.path.join(base, "custom", "poster")
+                                                                    # candidate slugs: store_slug + base-title slug
+                                                                    cand = []
+                                                                    if store_slug:
+                                                                            cand.append(store_slug)
+                                                                    try:
+                                                                            _rt = canal[2] or ""
+                                                                            _bt = _rt
+                                                                            for sep in [" - ", " – ", ":", " — "]:
+                                                                                    if sep in _bt:
+                                                                                            _bt = _bt.split(sep, 1)[0]
+                                                                                            break
+                                                                            _bt_slug = _slugify(_bt)
+                                                                            if _bt_slug and _bt_slug not in cand:
+                                                                                    cand.append(_bt_slug)
+                                                                    except Exception:
+                                                                            pass
+                                                                    custom_src = None
+                                                                    custom_used_slug = None
+                                                                    for _s in cand:
+                                                                            p = os.path.join(custom_dir, _s + ".jpg")
+                                                                            if os.path.exists(p) and os.path.getsize(p) > 0:
+                                                                                    custom_src = p
+                                                                                    custom_used_slug = _s
+                                                                                    break
+                                                                    if custom_src:
+                                                                            try:
+                                                                                    shutil.copy2(custom_src, dwn_poster)
+                                                                            except Exception:
+                                                                                    # fallback copy
+                                                                                    try:
+                                                                                            with open(custom_src, "rb") as _fi, open(dwn_poster, "wb") as _fo:
+                                                                                                    _fo.write(_fi.read())
+                                                                                    except Exception:
+                                                                                            pass
+                                                                            _write_poster_info_debug(store_slug, {
+                                                                                    "provider": "custom",
+                                                                                    "custom_slug": custom_used_slug,
+                                                                                    "custom_path": custom_src,
+                                                                                    "updated": int(time.time())
+                                                                            })
+                                                                            os.utime(dwn_poster, (time.time(), time.time()))
+                                                                            continue
+                                                            except Exception:
+                                                                    pass
+
+                                                            if os.path.exists(dwn_poster):
+                                                                    if _poster_info_trusted(store_slug, canal[2]):
+                                                                            os.utime(dwn_poster, (time.time(), time.time()))
+                                                                            continue
+                                                                    else:
+                                                                            try:
+                                                                                    os.remove(dwn_poster)
+                                                                            except Exception:
+                                                                                    pass
+                                                            # Prefer TMDb from /xtra/Info when available to keep Poster/Backdrop consistent
+                                                            info_used = False
+                                                            info_log = None
+                                                            info_url = None
+                                                            info_tmdb_id = None
+                                                            try:
+                                                                base = _storage_xtra_base()
+                                                                info_json = os.path.join(base, "Info", store_slug + ".json")
+                                                                poster_path = ""
+                                                                info_data = {}
+                                                                if os.path.exists(info_json):
+                                                                    try:
+                                                                        info_data = json.load(open(info_json))
+                                                                    except Exception:
+                                                                        info_data = {}
+                                                                    poster_path = (info_data.get("poster_path") or "")
+                                                                    if poster_path:
+                                                                        info_url = "https://image.tmdb.org/t/p/original" + poster_path
+                                                                        info_tmdb_id = info_data.get("tmdb_id") or info_data.get("id")
+                                                                pinfo = os.path.join(base, "poster_info", store_slug + ".json")
+                                                                src = None
+                                                                if os.path.exists(pinfo):
+                                                                    try:
+                                                                        src = json.load(open(pinfo)).get("source")
+                                                                    except Exception:
+                                                                        src = None
+                                                                if info_url:
+                                                                    if (not os.path.exists(dwn_poster)) or (src not in ("tmdb", "tmdb_info")):
+                                                                        if try_upgrade_poster_from_info(store_slug, dwn_poster):
+                                                                            try:
+                                                                                os.utime(dwn_poster, (time.time(), time.time()))
+                                                                            except Exception:
+                                                                                pass
+                                                                            info_used = True
+                                                                            info_log = "[SUCCESS : tmdb] %s (via Info.json)" % (slug_title or canal[2])
+                                                                            newfd = newfd + 1
+                                                                    elif os.path.exists(dwn_poster) and (src in ("tmdb", "tmdb_info")):
+                                                                        info_used = True
+                                                                        info_log = "[CACHE : tmdb] %s (via Info.json)" % (slug_title or canal[2])
+                                                            except Exception:
                                                                 pass
 
-                                                        # Keep provider chain lean (AutoDB can keep google as last resort if enabled).
-                                                        try:
-                                                                providers = [p for p in providers if p not in ('fanart','omdb')]
-                                                        except Exception:
-                                                                pass
-                                                        
-                                                        def _track(provider, logmsg):
-                                                                try:
-                                                                        status = 'unknown'
-                                                                        if isinstance(logmsg, str):
-                                                                                if '[SUCCESS' in logmsg:
-                                                                                        status = 'success'
-                                                                                elif '[SKIP' in logmsg:
-                                                                                        status = 'skip'
-                                                                                elif '[ERROR' in logmsg:
-                                                                                        status = 'error'
-                                                                        url = None
-                                                                        if isinstance(logmsg, str):
-                                                                                m = _re.search(r'=>\s*(https?://\S+)', logmsg)
-                                                                                if m:
-                                                                                        url = m.group(1)
-                                                                        providers_tried.append({'provider': provider, 'status': status, 'url': url, 'log': logmsg})
-                                                                except Exception:
-                                                                        providers_tried.append({'provider': provider, 'status': 'unknown', 'log': logmsg})
-                                                        
-                                                        # Prefer TMDb first when Info JSON is present
-                                                        if info_url and ('tmdb' in providers):
-                                                                providers = ['tmdb'] + [p for p in providers if p != 'tmdb']
+                                                            # Provider order (AutoDB) with overrides + media_type heuristic
+                                                            self.logAutoDB('[QUEUE] : %s : %s-%s (%s)' % (canal[0], canal[1], canal[2], canal[5]))
+                                                            providers_tried = []
+                                                            import re as _re
+                                                            try:
+                                                                    providers = (qv.get('providers_override') or get_provider_override(canal[2], canal[4], canal[3]) or [])
+                                                            except Exception:
+                                                                    providers = []
+                                                            if not providers:
+                                                                    mtype = _guess_media_type(canal[0], canal[2], canal[4], canal[3])
+                                                                    if mtype == 'movie':
+                                                                            providers = ['tmdb', 'tvdb', 'fanart', 'imdb', 'google', 'omdb']
+                                                                    else:
+                                                                            providers = ['tvdb', 'tmdb', 'fanart', 'imdb', 'google', 'omdb']
+                                                            # v17: Google opt-in only
+                                                            try:
+                                                                    if 'google' in providers and not _allow_google():
+                                                                            providers = [p for p in providers if p != 'google']
+                                                            except Exception:
+                                                                    pass
 
-                                                        if info_used and info_log:
-                                                                self.logAutoDB(info_log)
-                                                                _track('tmdb', info_log)
+                                                            # Keep provider chain lean (AutoDB can keep google as last resort if enabled).
+                                                            try:
+                                                                    providers = [p for p in providers if p not in ('fanart','omdb')]
+                                                            except Exception:
+                                                                    pass
+                                                        
+                                                            def _track(provider, logmsg):
+                                                                    try:
+                                                                            status = 'unknown'
+                                                                            if isinstance(logmsg, str):
+                                                                                    if '[SUCCESS' in logmsg:
+                                                                                            status = 'success'
+                                                                                    elif '[SKIP' in logmsg:
+                                                                                            status = 'skip'
+                                                                                    elif '[ERROR' in logmsg:
+                                                                                            status = 'error'
+                                                                            url = None
+                                                                            if isinstance(logmsg, str):
+                                                                                    m = _re.search(r'=>\s*(https?://\S+)', logmsg)
+                                                                                    if m:
+                                                                                            url = m.group(1)
+                                                                            providers_tried.append({'provider': provider, 'status': status, 'url': url, 'log': logmsg})
+                                                                    except Exception:
+                                                                            providers_tried.append({'provider': provider, 'status': 'unknown', 'log': logmsg})
+                                                        
+                                                            # Prefer TMDb first when Info JSON is present
+                                                            if info_url and ('tmdb' in providers):
+                                                                    providers = ['tmdb'] + [p for p in providers if p != 'tmdb']
 
-                                                        for p in (providers if not info_used else []):
-                                                        
-                                                                if os.path.exists(dwn_poster):
-                                                        
-                                                                        break
-                                                        
-                                                                def _try_provider(query_title):
-                                                        
-                                                                        if p == 'tmdb':
-                                                        
-                                                                                return self._safe_call(self.search_tmdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
-                                                        
-                                                                        elif p == 'tvdb':
-                                                        
-                                                                                return self._safe_call(self.search_tvdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
-                                                        
-                                                                        elif p == 'fanart':
-                                                        
-                                                                                return self._safe_call(self.search_fanart, dwn_poster, query_title, canal[4], canal[3], canal[0])
-                                                        
-                                                                        elif p == 'imdb':
-                                                        
-                                                                                return self._safe_call(self.search_imdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
-                                                        
-                                                                        elif p == 'google':
-                                                        
-                                                                                return self._safe_call(self.search_google, dwn_poster, query_title, canal[4], canal[3], canal[0])
-                                                        
-                                                                        elif p == 'omdb':
-                                                        
-                                                                                return self._safe_call(self.search_omdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
-                                                        
-                                                                        else:
-                                                        
-                                                                                return (False, "[SKIP : %s] unknown provider" % p)
-                                                        
-                                                        
-                                                        
-                                                                # DE queries
-                                                        
-                                                                for q in de_queries:
-                                                        
-                                                                        self.logAutoDB("[TRY] provider=%s lang=de query=%s slug=%s" % (p, repr(q), store_slug))
-                                                        
-                                                                        val, log = _try_provider(q)
-                                                        
-                                                                        _track(p, log)
-                                                        
-                                                                        self.logAutoDB(log)
-                                                        
-                                                                        if val and _wait_for_poster(dwn_poster):
-                                                        
-                                                                                newfd = newfd + 1
-                                                        
-                                                                                break
-                                                        
-                                                                if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
-                                                        
-                                                                        break
-                                                        
-                                                        
-                                                        
-                                                                # ORIGINAL fallback
-                                                        
-                                                                for q in orig_queries:
-                                                        
-                                                                        self.logAutoDB("[TRY] provider=%s lang=orig query=%s slug=%s" % (p, repr(q), store_slug))
-                                                        
-                                                                        val, log = _try_provider(q)
-                                                        
-                                                                        _track(p, log)
-                                                        
-                                                                        self.logAutoDB(log)
-                                                        
-                                                                        if val and _wait_for_poster(dwn_poster):
-                                                        
-                                                                                newfd = newfd + 1
-                                                        
-                                                                                break
-                                                        
-                                                                if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
-                                                        
-                                                                        break
-                                                        
-                                                        
-                                                        
-                                                        # FR-only sources (between IMDb and final Google)
-                                                        if lng == 'fr_FR':
-                                                                if not os.path.exists(dwn_poster):
-                                                                        val, log = self._safe_call(self.search_molotov_google, dwn_poster, canal[2], canal[4], canal[3], canal[0])
-                                                                        _track('molotov', log)
-                                                                        self.logAutoDB(log)
-                                                                        if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
-                                                                                newfd = newfd + 1
-                                                                if not os.path.exists(dwn_poster):
-                                                                        val, log = self._safe_call(self.search_programmetv_google, dwn_poster, canal[2], canal[4], canal[3], canal[0])
-                                                                        _track('programmetv', log)
-                                                                        self.logAutoDB(log)
-                                                                        if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
-                                                                                newfd = newfd + 1
+                                                            if info_used and info_log:
+                                                                    self.logAutoDB(info_log)
+                                                                    _track('tmdb', info_log)
 
-                                                        # Count only the final outcome after every enabled provider
-                                                        # and language variant has been tried.  Earlier provider SKIPs
-                                                        # are normal fallback steps and must not affect the OSD.
-                                                        try:
-                                                                final_found = os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0
-                                                        except Exception:
-                                                                final_found = False
-                                                        if not final_found:
-                                                                self.logAutoDB("[AutoDB] FINAL_MISS (%s)" % store_slug)
+                                                            for p in (providers if not info_used else []):
                                                         
-                                                        # Persist poster_info json (AutoDB)
-                                                        try:
-                                                                if store_slug:
-                                                                        payload = {
-                                                                                'ts': int(time.time()),
-                                                                                'service': canal[0],
-                                                                                'event_ts': canal[1],
-                                                                                'title': canal[2],
-                                                                                'slug': store_slug,
-                                                                                'providers_tried': providers_tried,
-                        'query_plan': qv,
-                                                                        }
-                                                                        if os.path.exists(dwn_poster):
-                                                                                payload['poster_file'] = dwn_poster
-                                                                        if info_used and info_url:
-                                                                                payload['source'] = 'tmdb'
-                                                                                payload['url'] = info_url
-                                                                                if info_tmdb_id is not None:
-                                                                                        payload['tmdb_id'] = info_tmdb_id
-                                                                        _write_poster_info_debug(store_slug, payload)
-                                                        except Exception as e:
-                                                                self.logAutoDB('[AutoDB] poster_info json error: %s' % e)
-                                                newcn = canal[0]
-                                        if stop_loop:
-                                                break
-                                        self.logAutoDB("[AutoDB] {} new file(s) added ({})".format(newfd, newcn))
-                                except Exception as e:
-                                        self.logAutoDB("[AutoDB] *** service error : {} ({})".format(service, e))
-                        # AUTO REMOVE OLD FILES
-                        now_tm = time.time()
-                        try:
-                                _rec_slugs = _build_recording_slug_set()
-                                _refresh_recording_assets(_rec_slugs, log_func=self.logAutoDB)
-                        except Exception:
-                                _rec_slugs = set()
-                        emptyfd = 0
-                        oldfd = 0
-                        for f in os.listdir(path_folder):
-                                fullpath = os.path.join(path_folder, f)
-                                try:
-                                        diff_tm = now_tm - os.path.getmtime(fullpath)
-                                        if diff_tm > 120 and os.path.getsize(fullpath) == 0:  # Detect empty files > 2 minutes
-                                                os.remove(fullpath)
-                                                emptyfd += 1
-                                        # Detect old files > 3 days old (keep if used by recordings)
-                                        try:
-                                                _stem = os.path.splitext(os.path.basename(fullpath))[0]
-                                                _is_rec = (_stem in _rec_slugs)
-                                        except Exception:
-                                                _is_rec = False
-                                        if diff_tm > 259200 and (not _is_rec):
-                                                os.remove(fullpath)
-                                                oldfd += 1
-                                except Exception as e:
-                                        self.logAutoDB("[AutoDB] *** file cleanup error for {}: {}".format(fullpath, e))
-                        self.logAutoDB("[AutoDB] {} old file(s) removed".format(oldfd))
-                        self.logAutoDB("[AutoDB] {} empty file(s) removed".format(emptyfd))
-                        _write_autodb_progress('poster', total, total, state='finished')
+                                                                    if os.path.exists(dwn_poster):
+                                                        
+                                                                            break
+                                                        
+                                                                    def _try_provider(query_title):
+                                                        
+                                                                            if p == 'tmdb':
+                                                        
+                                                                                    return self._safe_call(self.search_tmdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
+                                                        
+                                                                            elif p == 'tvdb':
+                                                        
+                                                                                    return self._safe_call(self.search_tvdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
+                                                        
+                                                                            elif p == 'fanart':
+                                                        
+                                                                                    return self._safe_call(self.search_fanart, dwn_poster, query_title, canal[4], canal[3], canal[0])
+                                                        
+                                                                            elif p == 'imdb':
+                                                        
+                                                                                    return self._safe_call(self.search_imdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
+                                                        
+                                                                            elif p == 'google':
+                                                        
+                                                                                    return self._safe_call(self.search_google, dwn_poster, query_title, canal[4], canal[3], canal[0])
+                                                        
+                                                                            elif p == 'omdb':
+                                                        
+                                                                                    return self._safe_call(self.search_omdb, dwn_poster, query_title, canal[4], canal[3], canal[0])
+                                                        
+                                                                            else:
+                                                        
+                                                                                    return (False, "[SKIP : %s] unknown provider" % p)
+                                                        
+                                                        
+                                                        
+                                                                    # DE queries
+                                                        
+                                                                    for q in de_queries:
+                                                        
+                                                                            self.logAutoDB("[TRY] provider=%s lang=de query=%s slug=%s" % (p, repr(q), store_slug))
+                                                        
+                                                                            val, log = _try_provider(q)
+                                                        
+                                                                            _track(p, log)
+                                                        
+                                                                            self.logAutoDB(log)
+                                                        
+                                                                            if val and _wait_for_poster(dwn_poster):
+                                                        
+                                                                                    newfd = newfd + 1
+                                                        
+                                                                                    break
+                                                        
+                                                                    if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
+                                                        
+                                                                            break
+                                                        
+                                                        
+                                                        
+                                                                    # ORIGINAL fallback
+                                                        
+                                                                    for q in orig_queries:
+                                                        
+                                                                            self.logAutoDB("[TRY] provider=%s lang=orig query=%s slug=%s" % (p, repr(q), store_slug))
+                                                        
+                                                                            val, log = _try_provider(q)
+                                                        
+                                                                            _track(p, log)
+                                                        
+                                                                            self.logAutoDB(log)
+                                                        
+                                                                            if val and _wait_for_poster(dwn_poster):
+                                                        
+                                                                                    newfd = newfd + 1
+                                                        
+                                                                                    break
+                                                        
+                                                                    if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
+                                                        
+                                                                            break
+                                                        
+                                                        
+                                                        
+                                                            # FR-only sources (between IMDb and final Google)
+                                                            if lng == 'fr_FR':
+                                                                    if not os.path.exists(dwn_poster):
+                                                                            val, log = self._safe_call(self.search_molotov_google, dwn_poster, canal[2], canal[4], canal[3], canal[0])
+                                                                            _track('molotov', log)
+                                                                            self.logAutoDB(log)
+                                                                            if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
+                                                                                    newfd = newfd + 1
+                                                                    if not os.path.exists(dwn_poster):
+                                                                            val, log = self._safe_call(self.search_programmetv_google, dwn_poster, canal[2], canal[4], canal[3], canal[0])
+                                                                            _track('programmetv', log)
+                                                                            self.logAutoDB(log)
+                                                                            if os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0:
+                                                                                    newfd = newfd + 1
+
+                                                            # Count only the final outcome after every enabled provider
+                                                            # and language variant has been tried.  Earlier provider SKIPs
+                                                            # are normal fallback steps and must not affect the OSD.
+                                                            try:
+                                                                    final_found = os.path.exists(dwn_poster) and os.path.getsize(dwn_poster) > 0
+                                                            except Exception:
+                                                                    final_found = False
+                                                            if not final_found:
+                                                                    self.logAutoDB("[AutoDB] FINAL_MISS (%s)" % store_slug)
+                                                        
+                                                            # Persist poster_info json (AutoDB)
+                                                            try:
+                                                                    if store_slug:
+                                                                            payload = {
+                                                                                    'ts': int(time.time()),
+                                                                                    'service': canal[0],
+                                                                                    'event_ts': canal[1],
+                                                                                    'title': canal[2],
+                                                                                    'slug': store_slug,
+                                                                                    'providers_tried': providers_tried,
+                            'query_plan': qv,
+                                                                            }
+                                                                            if os.path.exists(dwn_poster):
+                                                                                    payload['poster_file'] = dwn_poster
+                                                                            if info_used and info_url:
+                                                                                    payload['source'] = 'tmdb'
+                                                                                    payload['url'] = info_url
+                                                                                    if info_tmdb_id is not None:
+                                                                                            payload['tmdb_id'] = info_tmdb_id
+                                                                            _write_poster_info_debug(store_slug, payload)
+                                                            except Exception as e:
+                                                                    self.logAutoDB('[AutoDB] poster_info json error: %s' % e)
+                                                    newcn = canal[0]
+                                            if stop_loop:
+                                                    break
+                                            self.logAutoDB("[AutoDB] {} new file(s) added ({})".format(newfd, newcn))
+                                    except Exception as e:
+                                            self.logAutoDB("[AutoDB] *** service error : {} ({})".format(service, e))
+                            # AUTO REMOVE OLD FILES
+                            now_tm = time.time()
+                            try:
+                                    _rec_slugs = _build_recording_slug_set()
+                                    _refresh_recording_assets(_rec_slugs, log_func=self.logAutoDB)
+                            except Exception:
+                                    _rec_slugs = set()
+                            emptyfd = 0
+                            oldfd = 0
+                            for f in os.listdir(path_folder):
+                                    fullpath = os.path.join(path_folder, f)
+                                    try:
+                                            diff_tm = now_tm - os.path.getmtime(fullpath)
+                                            if diff_tm > 120 and os.path.getsize(fullpath) == 0:  # Detect empty files > 2 minutes
+                                                    os.remove(fullpath)
+                                                    emptyfd += 1
+                                            # Detect old files > 3 days old (keep if used by recordings)
+                                            try:
+                                                    _stem = os.path.splitext(os.path.basename(fullpath))[0]
+                                                    _is_rec = (_stem in _rec_slugs)
+                                            except Exception:
+                                                    _is_rec = False
+                                            if diff_tm > 259200 and (not _is_rec):
+                                                    os.remove(fullpath)
+                                                    oldfd += 1
+                                    except Exception as e:
+                                            self.logAutoDB("[AutoDB] *** file cleanup error for {}: {}".format(fullpath, e))
+                            self.logAutoDB("[AutoDB] {} old file(s) removed".format(oldfd))
+                            self.logAutoDB("[AutoDB] {} empty file(s) removed".format(emptyfd))
+                            _write_autodb_progress('poster', total, total, state='finished')
                         self.logAutoDB("[AutoDB] *** Job finished ***")
                         # cooldown (max 300s) but wake immediately if a trigger appears
                         for _ in range(300):

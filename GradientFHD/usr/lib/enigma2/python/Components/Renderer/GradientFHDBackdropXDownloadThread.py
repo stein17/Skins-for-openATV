@@ -979,62 +979,65 @@ _refresh_storage_paths(ensure=False)
 # Supports: tmdbkey/apikey, omdbkey, fanartkey, thetvdbkey (UUID v4 or legacy),
 #           thetvdbkey_legacy (32-hex fallback), thetvdbpin
 # ============================================================================
-my_cur_skin = False
-try:
-    sd = "/usr/share/enigma2/{}".format(cur_skin)
-    skin_paths = {
-        "tmdb_api":          [os.path.join(sd, "tmdbkey"), os.path.join(sd, "apikey")],
-        "omdb_api":          [os.path.join(sd, "omdbkey")],
-        "fanart_api":        [os.path.join(sd, "fanartkey")],
-        "thetvdbkey":        [os.path.join(sd, "thetvdbkey")],
-        "thetvdbkey_legacy": [os.path.join(sd, "thetvdbkey_legacy")],
-    }
-    for key, paths in skin_paths.items():
-        for path in (paths if isinstance(paths, list) else [paths]):
-            if os.path.exists(path):
-                try:
-                    with open(path, "r") as f:
-                        value = (f.read() or "").strip()
-                except Exception:
-                    value = ""
-                if not value:
-                    continue
-                if key == "tmdb_api":
-                    tmdb_api = value
-                elif key == "omdb_api":
-                    omdb_api = value
-                elif key == "fanart_api":
-                    fanart_api = value
-                elif key == "thetvdbkey":
-                    thetvdbkey = value
-                elif key == "thetvdbkey_legacy":
-                    # Only use legacy key if thetvdbkey is not already a 32-hex key
-                    try:
-                        import re as _re2
-                        _is_hex32 = bool(_re2.match(r'^[0-9a-fA-F]{32}$', (thetvdbkey or '')))
-                    except Exception:
-                        _is_hex32 = False
-                    if not _is_hex32:
-                        thetvdbkey_legacy = value
-                my_cur_skin = True
-                break
-except Exception:
-    pass
+_key_lock = threading.Lock()
+_last_key_read = None
+_last_tvdb_pin = None
 
-# Keep a separate legacy key variable accessible by tvdb helpers
-try:
-    thetvdbkey_legacy
-except NameError:
-    thetvdbkey_legacy = thetvdbkey if _is_tvdb_hex32_key(thetvdbkey) else ''
 
-# ============================================================================
+def _load_custom_api_keys(force=True):
+    global tmdb_api, omdb_api, fanart_api, thetvdbkey, thetvdbkey_legacy, my_cur_skin
+    global _last_key_read, _last_tvdb_pin, _TVDB_V4_TOKEN, _TVDB_V4_TOKEN_TS
+    with _key_lock:
+        now = time.monotonic()
+        if not force and _last_key_read is not None and now - _last_key_read < 5:
+            return
+        folder = _tvdb_skin_dir()
+
+        def read(name):
+            try:
+                with open(os.path.join(folder, name), 'r', encoding='utf-8-sig') as f:
+                    return f.read().strip()
+            except (OSError, UnicodeError):
+                return ''
+
+        tmdb_api = read('tmdbkey') or read('apikey')
+        omdb_api = read('omdbkey')
+        fanart_api = read('fanartkey')
+        current = read('thetvdbkey')
+        legacy = read('thetvdbkey_legacy')
+        pin = read('thetvdbpin')
+        if _is_tvdb_hex32_key(current):
+            legacy = current
+        if not current and _is_tvdb_hex32_key(legacy):
+            current = legacy
+        if current != thetvdbkey or pin != _last_tvdb_pin:
+            _TVDB_V4_TOKEN, _TVDB_V4_TOKEN_TS = None, 0
+        thetvdbkey, thetvdbkey_legacy = current, legacy
+        _last_tvdb_pin = pin
+        my_cur_skin = any((tmdb_api, omdb_api, fanart_api, current, legacy))
+        if 'API_KEYS' in globals():
+            API_KEYS.update(tmdb_api=tmdb_api, omdb_api=omdb_api,
+                            tvdb_api=current, fanart_api=fanart_api)
+        _last_key_read = now
+        if force:
+            return '[AutoDB] Key files: ' + ', '.join(
+                name + ('=present' if value else '=missing')
+                for name, value in (('TMDb', tmdb_api), ('OMDb', omdb_api),
+                                    ('TVDb v4', _is_tvdb_uuid_key(current)),
+                                    ('TVDb legacy', _is_tvdb_hex32_key(legacy)),
+                                    ('Fanart', fanart_api)))
+
+
+_load_custom_api_keys()
+
+
 # IMAGE SIZES - Backdrop
 # Hard cap to reduce ePicLoad / accelAlloc pressure on the box.
 # ============================================================================
-MAX_BACKDROP_W = 685
-MAX_BACKDROP_H = 388
+MAX_BACKDROP_W = 1920
+MAX_BACKDROP_H = 1080
 isz = "300,169"
-bisz = "685,388"
+bisz = "1920,1080"
 
 
 # ============================================================================
@@ -1427,7 +1430,177 @@ def generate_search_variants(title):
 
 
 
+# Both worker modules share one lock, regardless of renderer import order.
+import Components.Renderer as _renderer_package
+# AutoDB v4: scope diagnostic counters to the current worker, never the live queue.
+_scan_state = threading.local()
+
+
+def _ram_values():
+    # Kernel values are in KiB. Never substitute MemFree for MemAvailable.
+    fields = {}
+    for path, wanted in (('/proc/meminfo', ('MemAvailable', 'MemFree', 'SwapFree')),
+                         ('/proc/self/status', ('VmRSS',))):
+        try:
+            with open(path, 'r') as src:
+                for line in src:
+                    name, _, value = line.partition(':')
+                    if name in wanted:
+                        fields[name] = int(value.split()[0])
+        except (OSError, ValueError, IndexError):
+            pass
+    return fields
+
+
+def _mib(kib):
+    return 'n/a' if kib is None else '%.1f' % (kib / 1024.0)
+
+
+class _ScanStats:
+    def __init__(self, logger):
+        self.logger = logger
+        self.stop = threading.Event()
+        self.counts = dict(header=0, stream=0, dimensions=0, pixels=0, pillow=0,
+                           shape=0, invalid=0)
+        self.samples = 0
+        self.minimum = self.peak = None
+        self.last = 0
+        self.last_low = None
+        self.worker = None
+
+    def emit(self, line):
+        try:
+            self.logger(line)
+        except Exception:
+            pass
+
+    def sample(self, phase):
+        try:
+            fields = _ram_values()
+            avail, rss = fields.get('MemAvailable'), fields.get('VmRSS')
+            if avail is not None:
+                self.minimum = avail if self.minimum is None else min(self.minimum, avail)
+            if rss is not None:
+                self.peak = rss if self.peak is None else max(self.peak, rss)
+            self.samples += 1
+            now = time.monotonic()
+            low = avail is not None and (self.last_low is None or avail <= self.last_low - 16384)
+            if phase == 'sample' and not low and now - self.last < 60:
+                return
+            self.last = now
+            self.last_low = self.minimum
+            self.emit('[RAM v4] %s MiB MemAvailable=%s MemFree=%s SwapFree=%s E2_RSS=%s min_available=%s max_E2_RSS=%s samples=%d' %
+                      (phase, _mib(avail), _mib(fields.get('MemFree')), _mib(fields.get('SwapFree')),
+                       _mib(rss), _mib(self.minimum), _mib(self.peak), self.samples))
+        except Exception:
+            pass
+
+    def poll(self):
+        while not self.stop.wait(2.0):
+            self.sample('sample')
+
+    def __enter__(self):
+        _scan_state.stats = self
+        self.sample('start')
+        try:
+            thread = threading.Thread(target=self.poll, name='AutoDB-RAM', daemon=True)
+            thread.start()
+            self.worker = thread
+        except Exception:
+            self.emit('[RAM v4] periodic sampling unavailable')
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        _scan_state.stats = None
+        self.stop.set()
+        if self.worker is not None:
+            self.worker.join(timeout=3)
+        self.sample('end' if exc_type is None else 'interrupted')
+        size = sum(self.counts[k] for k in ('header', 'stream', 'dimensions', 'pixels', 'pillow'))
+        self.emit('[IMAGE v4] summary oversized=%d %s' %
+                  (size, ' '.join('%s=%d' % item for item in self.counts.items())))
+
+
+def _reject_image(reason, detail):
+    stats = getattr(_scan_state, 'stats', None)
+    if stats is not None:
+        stats.counts[reason] += 1
+        stats.emit('[IMAGE v4] rejected reason=%s %s' % (reason, detail))
+    return False
+
+
+def _open_checked_image(source):
+    try:
+        return Image.open(source)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        _reject_image('pillow', 'decoder size limit')
+        raise
+    except (OSError, ValueError, SyntaxError):
+        _reject_image('invalid', 'unreadable image header')
+        raise
+
+
+_gradient_image_lock = vars(_renderer_package).setdefault("_gradient_fhd_image_lock", threading.Lock())
+_MAX_BACKDROP_BYTES = 4 * 1024 * 1024
+
+
+def _write_fhd_backdrop(source, path):
+    import tempfile
+    bounds = (MAX_BACKDROP_W, MAX_BACKDROP_H)
+    with _open_checked_image(source) as img:
+        w, h = img.size
+        if w > 4096 or h > 2304:
+            return _reject_image('dimensions', 'size=%dx%d pixels=%d limit=4096x2304' % (w, h, w*h))
+        if w < 300 or h < 160 or not 1.4 <= w / h <= 2.2:
+            return _reject_image('shape', 'size=%dx%d' % (w, h))
+        if img.format == "JPEG":
+            img.draft("RGB", bounds)
+        # Enforce a decoded-pixel budget even if the decoder ignored draft().
+        if img.width * img.height > 4_000_000:
+            return _reject_image('pixels', 'decode=%dx%d limit=4000000' % img.size)
+        img.thumbnail(bounds, getattr(Image, "Resampling", Image).LANCZOS)
+        folder = os.path.dirname(path) or "."
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                tmp = out.name
+                if img.mode == "RGB":
+                    img.save(out, "JPEG", quality=90, progressive=False)
+                else:
+                    with img.convert("RGB") as rgb:
+                        rgb.save(out, "JPEG", quality=90, progressive=False)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+            tmp = None
+            return True
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.remove(tmp)
+
+
+def _fetch_fhd_backdrop(session, url, path, headers):
+    import io
+    with io.BytesIO() as data:
+        with session.get(url, headers=headers, timeout=(3, 8), stream=True) as response:
+            if response.status_code != 200:
+                return False
+            if int(response.headers.get('Content-Length') or 0) > _MAX_BACKDROP_BYTES:
+                return _reject_image('header', 'bytes=%d limit=%d' % (int(response.headers.get('Content-Length') or 0), _MAX_BACKDROP_BYTES))
+            for chunk in response.iter_content(65536):
+                if data.tell() + len(chunk) > _MAX_BACKDROP_BYTES:
+                    return _reject_image('stream', 'bytes=%d limit=%d' % (data.tell() + len(chunk), _MAX_BACKDROP_BYTES))
+                data.write(chunk)
+        data.seek(0)
+        return _write_fhd_backdrop(data, path)
+
+
 class GradientFHDBackdropXDownloadThread(threading.Thread):
+    def monitor_scan(self):
+        return _ScanStats(self.logAutoDB)
+
+    def refresh_key_status(self):
+        return _load_custom_api_keys(force=True)
+
 
 
     # ------------------------------------------------------------------------
@@ -2251,7 +2424,7 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
             for b in backs_sorted[:8]:
                 fp = b.get('file_path')
                 if fp:
-                    return "https://image.tmdb.org/t/p/w1280%s" % fp
+                    return "https://image.tmdb.org/t/p/original%s" % fp
         except Exception:
             return None
         return None
@@ -2260,6 +2433,7 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
     # SEARCH METHODS
     # ========================================================================
     def search_tmdb(self, dwn_backdrop, title, shortdesc, fulldesc, channel=None):
+        _load_custom_api_keys(force=False)
         # CUSTOM override (never expires)
         ok_custom, msg_custom = self._try_custom_backdrop(dwn_backdrop, title, channel, None)
         if ok_custom:
@@ -2652,7 +2826,7 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
             backdrop_path = best.get('backdrop_path')
             backdrop_url = None
             if backdrop_path:
-                backdrop_url = "https://image.tmdb.org/t/p/w1280%s" % backdrop_path
+                backdrop_url = "https://image.tmdb.org/t/p/original%s" % backdrop_path
             else:
                 # try /images endpoint fallback
                 try:
@@ -2694,6 +2868,7 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
                 print("[downloadData2 error] %s" % str(e))
             return False, "[ERROR : tmdb] %s" % str(e)
     def search_tvdb(self, dwn_backdrop, title, shortdesc, fulldesc, channel=None):
+        _load_custom_api_keys(force=False)
         # CUSTOM override (never expires)
         ok_custom, msg_custom = self._try_custom_backdrop(dwn_backdrop, title, channel, None)
         if ok_custom:
@@ -2774,6 +2949,7 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
             return False, '[ERROR : tvdb] %s' % str(e)
 
     def search_fanart(self, dwn_backdrop, title, shortdesc, fulldesc, channel=None):
+        _load_custom_api_keys(force=False)
         # CUSTOM override (never expires)
         ok_custom, msg_custom = self._try_custom_backdrop(dwn_backdrop, title, channel, None)
         if ok_custom:
@@ -2976,7 +3152,7 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
 
             backdrop_url = matches[0]
             # Request a larger image variant (best-effort)
-            backdrop_url = re.sub(r'\._V1_.*?\.jpg', '._V1_UX1280_.jpg', backdrop_url)
+            backdrop_url = re.sub(r'\._V1_.*?\.jpg', '._V1_UX1920_.jpg', backdrop_url)
 
             self.saveBackdrop(backdrop_url, dwn_backdrop)
 
@@ -3169,66 +3345,18 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
     # ========================================================================
 
     def saveBackdrop(self, url, filepath):
-        """Download + normalize backdrop as bounded baseline JPEG."""
-        import io
-        tmp = filepath + '.tmp'
-        try:
-            headers = {'User-Agent': getRandomUserAgent()}
-            response = self.http.get(url, headers=headers, timeout=(3, 8))
-            response.raise_for_status()
-            data = response.content or b''
-
-            img = Image.open(io.BytesIO(data))
+        urls = [url]
+        if url.startswith("https://image.tmdb.org/t/p/original/"):
+            urls.append(url.replace("/t/p/original/", "/t/p/w1280/", 1))
+        for candidate in urls:
             try:
-                img = img.convert('RGB')
-            except Exception:
-                pass
-
-            width, height = img.size
-            if not width or not height:
-                try:
-                    img.close()
-                except Exception:
-                    pass
-                return False
-
-            scale = min(float(MAX_BACKDROP_W) / float(width), float(MAX_BACKDROP_H) / float(height), 1.0)
-            new_width = max(1, int(round(width * scale)))
-            new_height = max(1, int(round(height * scale)))
-
-            if new_width != width or new_height != height:
-                try:
-                    rimg = img.resize((new_width, new_height), Image.LANCZOS)
-                except Exception:
-                    rimg = img.resize((new_width, new_height), Image.ANTIALIAS)
-                try:
-                    img.close()
-                except Exception:
-                    pass
-                img = rimg
-
-            img.save(tmp, 'JPEG', quality=90, optimize=True, progressive=False)
-            try:
-                img.close()
-            except Exception:
-                pass
-            os.replace(tmp, filepath)
-            return True
-
-        except Exception as e:
-            if DEBUG_BACKDROP:
-                print("[saveBackdrop error] %s" % str(e))
-            try:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
-            except Exception:
-                pass
-            try:
-                if os.path.exists(filepath):
-                    os.remove(filepath)
-            except Exception:
-                pass
-            return False
+                with _gradient_image_lock:
+                    if _fetch_fhd_backdrop(self.http, candidate, filepath, {"User-Agent": getRandomUserAgent()}):
+                        return True
+            except Exception as e:
+                if DEBUG_BACKDROP:
+                    print("[saveBackdrop error] %s" % str(e))
+        return False
 
     def verifyBackdrop(self, dwn_backdrop):
 
@@ -3269,42 +3397,14 @@ class GradientFHDBackdropXDownloadThread(threading.Thread):
             return False
 
     def resizeBackdrop(self, dwn_backdrop):
-
-        """Shrink backdrop to the configured maximum box without upscaling."""
         try:
-            img = Image.open(dwn_backdrop)
-            try:
-                img = img.convert('RGB')
-            except Exception:
-                pass
-            width, height = img.size
-            if not width or not height:
-                try:
-                    img.close()
-                except Exception:
-                    pass
-                return
-
-            scale = min(float(MAX_BACKDROP_W) / float(width), float(MAX_BACKDROP_H) / float(height), 1.0)
-            new_width = max(1, int(round(width * scale)))
-            new_height = max(1, int(round(height * scale)))
-
-            if new_width != width or new_height != height:
-                try:
-                    rimg = img.resize((new_width, new_height), Image.LANCZOS)
-                except Exception:
-                    rimg = img.resize((new_width, new_height), Image.ANTIALIAS)
-                try:
-                    img.close()
-                except Exception:
-                    pass
-                img = rimg
-
-            img.save(dwn_backdrop, 'JPEG', quality=90, optimize=True, progressive=False)
-            try:
-                img.close()
-            except Exception:
-                pass
+            with _gradient_image_lock:
+                if os.path.getsize(dwn_backdrop) > _MAX_BACKDROP_BYTES:
+                    return
+                with Image.open(dwn_backdrop) as img:
+                    if img.width <= MAX_BACKDROP_W and img.height <= MAX_BACKDROP_H:
+                        return
+                _write_fhd_backdrop(dwn_backdrop, dwn_backdrop)
         except Exception as e:
             if DEBUG_BACKDROP:
                 print("[resizeBackdrop error] %s" % str(e))

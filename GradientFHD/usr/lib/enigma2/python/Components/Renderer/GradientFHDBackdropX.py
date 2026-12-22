@@ -147,8 +147,8 @@ import datetime
 
 STOP_AUTODB_FILE = '/tmp/stop_backdrop_autodb'
 
-MAX_BACKDROP_W = 685
-MAX_BACKDROP_H = 388
+MAX_BACKDROP_W = 1920
+MAX_BACKDROP_H = 1080
 STORAGE_BASES = ("/media/hdd", "/media/usb", "/media/mmc", "/media/net", "/media/autofs")
 
 
@@ -1888,6 +1888,24 @@ def is_protected_file(path_or_name):
 RUN_TRIGGER_FILE = '/tmp/run_backdrop_autodb'
 RUN_TRIGGER_FILE_ONCE = '/tmp/run_backdrop_autodb_once'
 
+_AUTODB_SETTINGS = '/etc/enigma2/gradientfhd_autodb.json'
+
+
+def _read_autodb_modes():
+    import json
+    try:
+        with open(_AUTODB_SETTINGS, 'r') as src:
+            data = json.load(src)
+        if type(data['poster']) is bool and type(data['backdrop']) is bool:
+            return data['poster'], data['backdrop']
+    except FileNotFoundError:
+        return True, True
+    except Exception as error:
+        print('[GradientFHD] AutoDB settings error:', error)
+    # A broken file must never silently re-enable a disabled scan.
+    return False, False
+
+
 class BackdropAutoDB(GradientFHDBackdropXDownloadThread):
     def __init__(self):
         GradientFHDBackdropXDownloadThread.__init__(self)
@@ -1903,7 +1921,7 @@ class BackdropAutoDB(GradientFHDBackdropXDownloadThread):
             return False, "[ERROR] %s (%s)" % (getattr(func, '__name__', 'func'), e)
 
     def _wait_until_window_or_trigger(self):
-        """Wait until 00:00/05:00 OR a trigger file exists.
+        """Wait until 01:00/06:00 OR a trigger file exists.
 
         Returns:
             'time'      -> night window
@@ -1920,7 +1938,7 @@ class BackdropAutoDB(GradientFHDBackdropXDownloadThread):
             now = time.localtime()
             hour = now.tm_hour
             minute = now.tm_min
-            if (hour == 0 or hour == 5) and minute == 0:
+            if (hour == 1 or hour == 6) and minute == 0:
                 return 'time'
 
             sleep_secs = 60 - now.tm_sec
@@ -1929,12 +1947,12 @@ class BackdropAutoDB(GradientFHDBackdropXDownloadThread):
             time.sleep(sleep_secs)
 
     def _wait_until_night_window(self):
-        """Warten, bis es genau 00:00 oder 05:00 Uhr (Ortszeit) ist."""
+        """Warten, bis es genau 01:00 oder 06:00 Uhr (Ortszeit) ist."""
         while True:
             now = time.localtime()
             hour = now.tm_hour
             minute = now.tm_min
-            if (hour == 0 or hour == 5) and minute == 0:
+            if (hour == 1 or hour == 6) and minute == 0:
                 return
             sleep_secs = 60 - now.tm_sec
             if sleep_secs < 5:
@@ -1943,10 +1961,11 @@ class BackdropAutoDB(GradientFHDBackdropXDownloadThread):
 
     def run(self):
         self.prepare_storage()
-        self.logAutoDB("[AutoDB] *** Initialized (night mode 00:00 & 05:00, local time) ***")
+        self.logAutoDB("[AutoDB] *** Initialized (night mode 01:00 & 06:00, local time) ***")
         while True:
-            self.logAutoDB("[AutoDB] Waiting for next run window (00:00 / 05:00, local time)")
+            self.logAutoDB("[AutoDB] Waiting for next run window (01:00 / 06:00, local time)")
             reason = self._wait_until_window_or_trigger()
+            one_off = reason == 'trigger' and os.path.exists(RUN_TRIGGER_FILE_ONCE)
             if reason == 'trigger':
                 # clear trigger(s)
                 try:
@@ -1960,231 +1979,237 @@ class BackdropAutoDB(GradientFHDBackdropXDownloadThread):
                 except Exception:
                     pass
                 self.logAutoDB('[AutoDB] *** Triggered run requested ***')
+            if not one_off and not _read_autodb_modes()[1]:
+                self.logAutoDB("[AutoDB] Disabled in GradientFHD Config")
+                time.sleep(60 if reason == "time" else 1)
+                continue
             self.logAutoDB("[AutoDB] *** Running ***")
+            with self.monitor_scan():
+                self.logAutoDB(self.refresh_key_status())
 
-            try:
-                active, total = build_apdb_for_autodb()
-                self.logAutoDB('[AutoDB] Active bouquets: %s' % ', '.join(active))
-                self.logAutoDB('[AutoDB] Total services in apdb: %d' % int(total))
-                _write_autodb_progress('backdrop', 0, total, state='running')
-            except Exception as e:
-                self.logAutoDB('[AutoDB] APDB build error: %s' % e)
-
-            for _idx, service in enumerate(apdb.values()):
-                # Stop support (requested by AutoDBManager)
                 try:
-                        if os.path.exists(STOP_AUTODB_FILE):
-                                self.logAutoDB('[AutoDB] *** Stop requested ***')
-                                break
-                except Exception:
-                        pass
+                    active, total = build_apdb_for_autodb()
+                    self.logAutoDB('[AutoDB] Active bouquets: %s' % ', '.join(active))
+                    self.logAutoDB('[AutoDB] Total services in apdb: %d' % int(total))
+                    _write_autodb_progress('backdrop', 0, total, state='running')
+                except Exception as e:
+                    self.logAutoDB('[AutoDB] APDB build error: %s' % e)
 
-                _write_autodb_progress('backdrop', _idx + 1, total, state='running')
-                newfd = 0
-                service_name = None
-                try:
-                    service_name = ServiceReference(service).getServiceName().replace('\xc2\x86', '').replace('\xc2\x87', '')
-                    events = epgcache.lookupEvent(['IBDCTESX', (service, 0, -1, 1440)])
-                    if not events:
-                        self.logAutoDB("[AutoDB] 0 new file(s) added ({})".format(service_name or service))
-                        continue
+                for _idx, service in enumerate(apdb.values()):
+                    # Stop support (requested by AutoDBManager)
+                    try:
+                            if os.path.exists(STOP_AUTODB_FILE) or (not one_off and not _read_autodb_modes()[1]):
+                                    self.logAutoDB('[AutoDB] *** Stop requested ***')
+                                    break
+                    except Exception:
+                            pass
 
-                    stop_loop = False
-                    for evt in events:
-                        # Stop support (requested by AutoDBManager)
-                        try:
-                                if os.path.exists(STOP_AUTODB_FILE):
-                                        self.logAutoDB('[AutoDB] *** Stop requested ***')
-                                        stop_loop = True
-                                        break
-                        except Exception:
-                                pass
-
-                        if evt[1] is None or evt[4] is None:
+                    _write_autodb_progress('backdrop', _idx + 1, total, state='running')
+                    newfd = 0
+                    service_name = None
+                    try:
+                        service_name = ServiceReference(service).getServiceName().replace('\xc2\x86', '').replace('\xc2\x87', '')
+                        events = epgcache.lookupEvent(['IBDCTESX', (service, 0, -1, 1440)])
+                        if not events:
+                            self.logAutoDB("[AutoDB] 0 new file(s) added ({})".format(service_name or service))
                             continue
 
-                        raw_title = evt[4]
-                        if not raw_title:
-                            continue
+                        stop_loop = False
+                        for evt in events:
+                            # Stop support (requested by AutoDBManager)
+                            try:
+                                    if os.path.exists(STOP_AUTODB_FILE):
+                                            self.logAutoDB('[AutoDB] *** Stop requested ***')
+                                            stop_loop = True
+                                            break
+                            except Exception:
+                                    pass
 
-                        slug = get_store_slug(raw_title)
-                        if not slug:
-                            continue
+                            if evt[1] is None or evt[4] is None:
+                                continue
+
+                            raw_title = evt[4]
+                            if not raw_title:
+                                continue
+
+                            slug = get_store_slug(raw_title)
+                            if not slug:
+                                continue
                         
-                        dwn_backdrop = os.path.join(path_folder, "%s.jpg" % slug)
+                            dwn_backdrop = os.path.join(path_folder, "%s.jpg" % slug)
 
                         
-                        # --- CUSTOM backdrop override (always wins, AutoDB) ---
+                            # --- CUSTOM backdrop override (always wins, AutoDB) ---
                         
-                        try:
+                            try:
                         
-                            base = _storage_xtra_base()
+                                base = _storage_xtra_base()
                         
-                            custom_b = os.path.join(base, "custom", "backdrop", "%s.jpg" % slug)
+                                custom_b = os.path.join(base, "custom", "backdrop", "%s.jpg" % slug)
                         
-                            if os.path.exists(custom_b) and os.path.getsize(custom_b) > 0:
-                        
-                                try:
-                        
-                                    shutil.copy2(custom_b, dwn_backdrop)
-                        
-                                except Exception:
+                                if os.path.exists(custom_b) and os.path.getsize(custom_b) > 0:
                         
                                     try:
                         
-                                        with open(custom_b, "rb") as _fi, open(dwn_backdrop, "wb") as _fo:
+                                        shutil.copy2(custom_b, dwn_backdrop)
                         
-                                            _fo.write(_fi.read())
+                                    except Exception:
+                        
+                                        try:
+                        
+                                            with open(custom_b, "rb") as _fi, open(dwn_backdrop, "wb") as _fo:
+                        
+                                                _fo.write(_fi.read())
+                        
+                                        except Exception:
+                        
+                                            pass
+                        
+                                    try:
+                        
+                                        os.utime(dwn_backdrop, (time.time(), time.time()))
                         
                                     except Exception:
                         
                                         pass
                         
-                                try:
+                                    try:
                         
-                                    os.utime(dwn_backdrop, (time.time(), time.time()))
+                                        self.logAutoDB("[SUCCESS : custom] %s -> %s" % (custom_b, dwn_backdrop))
                         
-                                except Exception:
+                                    except Exception:
                         
-                                    pass
+                                        pass
                         
-                                try:
+                                    continue
                         
-                                    self.logAutoDB("[SUCCESS : custom] %s -> %s" % (custom_b, dwn_backdrop))
-                        
-                                except Exception:
-                        
-                                    pass
-                        
-                                continue
-                        
-                        except Exception:
-                        
-                            pass
-
-                        if os.path.exists(dwn_backdrop):
-                            os.utime(dwn_backdrop, (time.time(), time.time()))
-                            continue
-                        
-                        shortdesc = evt[6] if len(evt) > 6 and evt[6] is not None else ''
-                        fulldesc = evt[5] if len(evt) > 5 and evt[5] is not None else ''
-                        
-                        self.logAutoDB('[QUEUE] : %s : %s-%s (%s)' % (service_name, evt[1], raw_title, slug))
-                        
-                        providers_tried = []
-                        import re as _re
-                        try:
-                            providers = get_provider_override(raw_title) or []
-                        except Exception:
-                            providers = []
-                        if not providers:
-                            mtype = _guess_media_type(service_name, raw_title, shortdesc, fulldesc)
-                            if mtype == 'movie':
-                                providers = ['tmdb', 'tvdb', 'fanart', 'imdb', 'google']
-                            else:
-                                providers = ['tvdb', 'tmdb', 'fanart', 'imdb', 'google']
-                        
-                        def _track(provider, logmsg):
-                            try:
-                                status = 'unknown'
-                                if isinstance(logmsg, str):
-                                    if '[SUCCESS' in logmsg:
-                                        status = 'success'
-                                    elif '[SKIP' in logmsg:
-                                        status = 'skip'
-                                    elif '[ERROR' in logmsg:
-                                        status = 'error'
-                                url = None
-                                if isinstance(logmsg, str):
-                                    m = _re.search(r'=>\s*(https?://\S+)', logmsg)
-                                    if m:
-                                        url = m.group(1)
-                                providers_tried.append({'provider': provider, 'status': status, 'url': url, 'log': logmsg})
                             except Exception:
-                                providers_tried.append({'provider': provider, 'status': 'unknown', 'log': logmsg})
                         
-                        for p in providers:
+                                pass
+
                             if os.path.exists(dwn_backdrop):
-                                break
-                            if p == 'tvdb':
-                                val, log = self._safe_call(self.search_tvdb, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
-                            elif p == 'tmdb':
-                                val, log = self._safe_call(self.search_tmdb, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
-                            elif p == 'fanart':
-                                val, log = self._safe_call(self.search_fanart, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
-                            elif p == 'imdb':
-                                val, log = self._safe_call(self.search_imdb, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
-                            elif p == 'google':
-                                val, log = self._safe_call(self.search_google, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
-                            else:
+                                os.utime(dwn_backdrop, (time.time(), time.time()))
                                 continue
-                            _track(p, log)
-                            self.logAutoDB(log)
                         
-                        try:
-                            final_found = os.path.exists(dwn_backdrop) and os.path.getsize(dwn_backdrop) > 0
-                        except Exception:
-                            final_found = False
-
-                        if final_found:
-                            newfd += 1
-                        else:
-                            # One marker per completed event/provider chain.
-                            # Individual provider SKIPs above are intentionally
-                            # not used by the OSD counter.
-                            self.logAutoDB("[AutoDB] FINAL_MISS (%s)" % slug)
+                            shortdesc = evt[6] if len(evt) > 6 and evt[6] is not None else ''
+                            fulldesc = evt[5] if len(evt) > 5 and evt[5] is not None else ''
                         
-                        # Persist backdrop_info json (AutoDB)
-                        try:
-                            payload = {
-                                'ts': int(time.time()),
-                                'service': service_name,
-                                'event_ts': evt[1],
-                                'title': raw_title,
-                                'slug': slug,
-                                'providers_tried': providers_tried,
-                            }
-                            if os.path.exists(dwn_backdrop):
-                                payload['backdrop_file'] = dwn_backdrop
-                            _write_backdrop_info_debug(slug, payload)
-                        except Exception as e:
-                            self.logAutoDB('[AutoDB] backdrop_info json error: %s' % e)
+                            self.logAutoDB('[QUEUE] : %s : %s-%s (%s)' % (service_name, evt[1], raw_title, slug))
+                        
+                            providers_tried = []
+                            import re as _re
+                            try:
+                                providers = get_provider_override(raw_title) or []
+                            except Exception:
+                                providers = []
+                            if not providers:
+                                mtype = _guess_media_type(service_name, raw_title, shortdesc, fulldesc)
+                                if mtype == 'movie':
+                                    providers = ['tmdb', 'tvdb', 'fanart', 'imdb', 'google']
+                                else:
+                                    providers = ['tvdb', 'tmdb', 'fanart', 'imdb', 'google']
+                        
+                            def _track(provider, logmsg):
+                                try:
+                                    status = 'unknown'
+                                    if isinstance(logmsg, str):
+                                        if '[SUCCESS' in logmsg:
+                                            status = 'success'
+                                        elif '[SKIP' in logmsg:
+                                            status = 'skip'
+                                        elif '[ERROR' in logmsg:
+                                            status = 'error'
+                                    url = None
+                                    if isinstance(logmsg, str):
+                                        m = _re.search(r'=>\s*(https?://\S+)', logmsg)
+                                        if m:
+                                            url = m.group(1)
+                                    providers_tried.append({'provider': provider, 'status': status, 'url': url, 'log': logmsg})
+                                except Exception:
+                                    providers_tried.append({'provider': provider, 'status': 'unknown', 'log': logmsg})
+                        
+                            for p in providers:
+                                if os.path.exists(dwn_backdrop):
+                                    break
+                                if p == 'tvdb':
+                                    val, log = self._safe_call(self.search_tvdb, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
+                                elif p == 'tmdb':
+                                    val, log = self._safe_call(self.search_tmdb, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
+                                elif p == 'fanart':
+                                    val, log = self._safe_call(self.search_fanart, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
+                                elif p == 'imdb':
+                                    val, log = self._safe_call(self.search_imdb, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
+                                elif p == 'google':
+                                    val, log = self._safe_call(self.search_google, dwn_backdrop, raw_title, shortdesc, fulldesc, service_name)
+                                else:
+                                    continue
+                                _track(p, log)
+                                self.logAutoDB(log)
+                        
+                            try:
+                                final_found = os.path.exists(dwn_backdrop) and os.path.getsize(dwn_backdrop) > 0
+                            except Exception:
+                                final_found = False
 
-                    if stop_loop:
-                            break
-                    # once per service (like PosterAutoDB)
-                    self.logAutoDB("[AutoDB] {} new file(s) added ({})".format(newfd, service_name or service))
+                            if final_found:
+                                newfd += 1
+                            else:
+                                # One marker per completed event/provider chain.
+                                # Individual provider SKIPs above are intentionally
+                                # not used by the OSD counter.
+                                self.logAutoDB("[AutoDB] FINAL_MISS (%s)" % slug)
+                        
+                            # Persist backdrop_info json (AutoDB)
+                            try:
+                                payload = {
+                                    'ts': int(time.time()),
+                                    'service': service_name,
+                                    'event_ts': evt[1],
+                                    'title': raw_title,
+                                    'slug': slug,
+                                    'providers_tried': providers_tried,
+                                }
+                                if os.path.exists(dwn_backdrop):
+                                    payload['backdrop_file'] = dwn_backdrop
+                                _write_backdrop_info_debug(slug, payload)
+                            except Exception as e:
+                                self.logAutoDB('[AutoDB] backdrop_info json error: %s' % e)
 
-                except Exception as e:
-                    self.logAutoDB("[AutoDB] *** service error : {} ({})".format(service, e))
+                        if stop_loop:
+                                break
+                        # once per service (like PosterAutoDB)
+                        self.logAutoDB("[AutoDB] {} new file(s) added ({})".format(newfd, service_name or service))
 
-            # cleanup (keep as before)
-            now_tm = time.time()
-            try:
-                _REC_SLUGS_CACHE.clear()
-                _REC_SLUGS_CACHE.update(_build_recording_slug_set())
-                _refresh_recording_assets(_REC_SLUGS_CACHE, log_func=self.logAutoDB)
-            except Exception:
-                pass
-            emptyfd = 0
-            oldfd = 0
-            for f in os.listdir(path_folder):
-                fullpath = os.path.join(path_folder, f)
+                    except Exception as e:
+                        self.logAutoDB("[AutoDB] *** service error : {} ({})".format(service, e))
+
+                # cleanup (keep as before)
+                now_tm = time.time()
                 try:
-                    diff_tm = now_tm - os.path.getmtime(fullpath)
-                    if diff_tm > 120 and os.path.getsize(fullpath) == 0:
-                        os.remove(fullpath)
-                        emptyfd += 1
-                        continue
-                    if diff_tm > 259200 and (not is_protected_file(fullpath)):
-                        os.remove(fullpath)
-                        oldfd += 1
+                    _REC_SLUGS_CACHE.clear()
+                    _REC_SLUGS_CACHE.update(_build_recording_slug_set())
+                    _refresh_recording_assets(_REC_SLUGS_CACHE, log_func=self.logAutoDB)
                 except Exception:
                     pass
+                emptyfd = 0
+                oldfd = 0
+                for f in os.listdir(path_folder):
+                    fullpath = os.path.join(path_folder, f)
+                    try:
+                        diff_tm = now_tm - os.path.getmtime(fullpath)
+                        if diff_tm > 120 and os.path.getsize(fullpath) == 0:
+                            os.remove(fullpath)
+                            emptyfd += 1
+                            continue
+                        if diff_tm > 259200 and (not is_protected_file(fullpath)):
+                            os.remove(fullpath)
+                            oldfd += 1
+                    except Exception:
+                        pass
 
-            self.logAutoDB("[AutoDB] {} old file(s) removed".format(oldfd))
-            self.logAutoDB("[AutoDB] {} empty file(s) removed".format(emptyfd))
-            _write_autodb_progress('backdrop', total, total, state='finished')
+                self.logAutoDB("[AutoDB] {} old file(s) removed".format(oldfd))
+                self.logAutoDB("[AutoDB] {} empty file(s) removed".format(emptyfd))
+                _write_autodb_progress('backdrop', total, total, state='finished')
             self.logAutoDB("[AutoDB] *** Job finished ***")
             # If we ran because of a manual trigger, don't block the scheduled night runs.
             # Short cooldown prevents tight loops if something keeps triggering.
