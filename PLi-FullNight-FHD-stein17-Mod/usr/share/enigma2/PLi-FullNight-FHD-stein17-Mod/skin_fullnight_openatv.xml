@@ -405,14 +405,146 @@
 
   <!-- Screen: InformationDistribution -->
   <screen name="InformationDistribution" position="0,0" size="1920,1080" title="About" flags="wfNoBorder" backgroundColor="FullNightScreen" resolution="1920,1080">
-    <panel name="Fullscreen_Template_Title_Date"/>
-    <panel name="Fullscreen_left_Pic"/>
-    <eLabel text="OPEN SOURCE" position="1238,133" size="570,90" font="Regular;75" backgroundColor="surface" foregroundColor="foreground" halign="center" transparent="0" zPosition="1"/>
-    <eLabel text="https://github.com/openatv" position="1238,673" size="570,45" font="Regular;30" backgroundColor="surface" foregroundColor="foreground" halign="center" transparent="0" zPosition="1"/>
-    <eLabel text="https://github.com/oe-alliance" position="1238,748" size="570,45" font="Regular;30" backgroundColor="surface" foregroundColor="foreground" halign="center" transparent="0" zPosition="1"/>
-    <widget name="description" position="1215,553" size="623,330" font="Regular;30" conditional="description" foregroundColor="foreground" halign="center" backgroundColor="surface" valign="center" transparent="1"/>
-    <widget name="information" position="750,118" size="1125,720" colPosition="280" conditional="information" divideChar="|" font="Regular;26" leftColAlign="left" rightColAlign="left" split="1" backgroundColor="surface" transparent="1"/>
-    <panel name="TemplateAllColorButtons_Automatic"/>
+    <panel name="Fullscreen_Template_Title_Date" />
+    <panel name="Fullscreen_left_Pic" />
+    <eLabel text="OPEN SOURCE" position="1238,160" size="570,90" font="Regular;75" backgroundColor="surface" foregroundColor="foreground" halign="center" transparent="0" zPosition="1" />
+    <eLabel text="https://github.com/openatv" position="1238,673" size="570,45" font="Regular;30" backgroundColor="surface" foregroundColor="foreground" halign="center" transparent="0" zPosition="1" />
+    <eLabel text="https://github.com/oe-alliance" position="1238,748" size="570,45" font="Regular;30" backgroundColor="surface" foregroundColor="foreground" halign="center" transparent="0" zPosition="1" />
+    <widget name="description" position="1215,553" size="623,330" font="Regular;30" conditional="description" foregroundColor="foreground" halign="center" backgroundColor="surface" valign="center" transparent="1" />
+    <widget name="information" position="750,118" size="1125,720" colPosition="280" conditional="information" divideChar="|" font="Regular;26" leftColAlign="left" rightColAlign="left" split="1" backgroundColor="surface" transparent="1" />
+    <widget source="global.CurrentTime" render="Label" position="38,512" size="191,40" foregroundColor="secondary" font="Regular;23" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,CPU temperature</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="229,512" size="129,40" foregroundColor="foreground" font="Regular;23" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Temp</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="378,512" size="191,40" foregroundColor="secondary" font="Regular;23" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,CPU usage</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="569,512" size="129,40" foregroundColor="foreground" font="Regular;23" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">CPU</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="38,561" size="191,40" foregroundColor="secondary" font="Regular;23" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,Uptime</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="229,561" size="129,40" foregroundColor="foreground" font="Regular;23" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Uptime</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="378,561" size="191,40" foregroundColor="secondary" font="Regular;23" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,HDD temperature</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="569,561" size="129,40" foregroundColor="foreground" font="Regular;23" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">DriveTemp</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="38,625" size="113,39" foregroundColor="secondary" font="Regular;24" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,Storage</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="155,625" size="173,39" foregroundColor="secondary" font="Regular;24" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,Total</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="333,625" size="175,39" foregroundColor="secondary" font="Regular;24" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,Used</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="513,625" size="185,39" foregroundColor="secondary" font="Regular;24" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Caption,Free</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="38,669" size="113,42" foregroundColor="foreground" font="Regular;26" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Flash,Name</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="155,669" size="173,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Flash,Total</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="333,669" size="175,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Flash,Used</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="513,669" size="185,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">Flash,Free</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,716" size="660,12" foregroundColor="#0054CF85" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">Flash,Bar,Green</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,716" size="660,12" foregroundColor="#00FFCC48" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">Flash,Bar,Yellow</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,716" size="660,12" foregroundColor="#00FF6262" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">Flash,Bar,Red</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="38,749" size="113,42" foregroundColor="foreground" font="Regular;26" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">RAM,Name</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="155,749" size="173,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">RAM,Total</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="333,749" size="175,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">RAM,Used</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="513,749" size="185,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">RAM,Free</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,796" size="660,12" foregroundColor="#0054CF85" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">RAM,Bar,Green</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,796" size="660,12" foregroundColor="#00FFCC48" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">RAM,Bar,Yellow</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,796" size="660,12" foregroundColor="#00FF6262" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">RAM,Bar,Red</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="38,829" size="113,42" foregroundColor="foreground" font="Regular;26" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">HDD,Name</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="155,829" size="173,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">HDD,Total</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="333,829" size="175,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">HDD,Used</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="513,829" size="185,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">HDD,Free</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,876" size="660,12" foregroundColor="#0054CF85" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">HDD,Bar,Green</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,876" size="660,12" foregroundColor="#00FFCC48" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">HDD,Bar,Yellow</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,876" size="660,12" foregroundColor="#00FF6262" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">HDD,Bar,Red</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="38,909" size="113,42" foregroundColor="foreground" font="Regular;26" halign="left" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">USB,Name</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="155,909" size="173,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">USB,Total</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="333,909" size="175,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">USB,Used</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="Label" position="513,909" size="185,42" foregroundColor="foreground" font="Regular;26" halign="right" valign="center" transparent="1" noWrap="1">
+      <convert type="PLiFullNightSystemInfo">USB,Free</convert>
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,956" size="660,12" foregroundColor="#0054CF85" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">USB,Bar,Green</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,956" size="660,12" foregroundColor="#00FFCC48" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">USB,Bar,Yellow</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <widget source="global.CurrentTime" render="PLiFullNightProgress" position="38,956" size="660,12" foregroundColor="#00FF6262" backgroundColor="FullNightProgressBackground" borderWidth="1" borderColor="FullNightProgressBorder" cornerRadius="6">
+      <convert type="PLiFullNightSystemInfo">USB,Bar,Red</convert>
+      <convert type="ConditionalShowHide" />
+    </widget>
+    <panel name="TemplateAllColorButtons_Automatic" />
   </screen>
 
   <!-- Screen: InformationPicture -->
@@ -503,6 +635,9 @@
 </widget>
     <widget position="30,530" size="680,120" font="Regular; 32" foregroundColor="secondary" transparent="1" alphatest="blend" valign="center" name="description" halign="center" backgroundColor="background" />
     <widget position="1042,320" size="540,226" font="Regular;135" foregroundColor="foreground" transparent="1" alphatest="blend" valign="center" halign="center" zPosition="5" name="quickselect" backgroundColor="background" />
+    <widget source="global.CurrentTime" render="Label" position="38,684" size="660,45" foregroundColor="#0054CF85" font="Regular;29" halign="center" valign="center" transparent="1" noWrap="1"><convert type="PLiFullNightSystemInfo">FlashFree,Free,Green</convert><convert type="ConditionalShowHide"></convert></widget>
+    <widget source="global.CurrentTime" render="Label" position="38,684" size="660,45" foregroundColor="#00FFCC48" font="Regular;29" halign="center" valign="center" transparent="1" noWrap="1"><convert type="PLiFullNightSystemInfo">FlashFree,Free,Yellow</convert><convert type="ConditionalShowHide"></convert></widget>
+    <widget source="global.CurrentTime" render="Label" position="38,684" size="660,45" foregroundColor="#00FF6262" font="Regular;29" halign="center" valign="center" transparent="1" noWrap="1"><convert type="PLiFullNightSystemInfo">FlashFree,Free,Red</convert><convert type="ConditionalShowHide"></convert></widget>
     <panel name="TemplateAllColorButtons_Automatic" />
     <panel name="template_menu_ok_exit" />
 </screen>
@@ -555,8 +690,9 @@
 </convert>
     </widget>
     <widget name="description" position="53,553" size="626,345" font="Regular;30" conditional="description" foregroundColor="foreground" halign="center" backgroundColor="surface" valign="center" transparent="1"/>
-    <widget source="global.CurrentTime" render="Label" position="85,494" size="570,45" font="Regular;30" foregroundColor="foreground" halign="center" backgroundColor="surface" valign="center" transparent="1">
-			</widget>
+    <widget source="global.CurrentTime" render="Label" position="38,494" size="660,45" foregroundColor="#0054CF85" font="Regular;29" halign="center" valign="center" transparent="1" noWrap="1"><convert type="PLiFullNightSystemInfo">FlashFree,Free,Green</convert><convert type="ConditionalShowHide"></convert></widget>
+    <widget source="global.CurrentTime" render="Label" position="38,494" size="660,45" foregroundColor="#00FFCC48" font="Regular;29" halign="center" valign="center" transparent="1" noWrap="1"><convert type="PLiFullNightSystemInfo">FlashFree,Free,Yellow</convert><convert type="ConditionalShowHide"></convert></widget>
+    <widget source="global.CurrentTime" render="Label" position="38,494" size="660,45" foregroundColor="#00FF6262" font="Regular;29" halign="center" valign="center" transparent="1" noWrap="1"><convert type="PLiFullNightSystemInfo">FlashFree,Free,Red</convert><convert type="ConditionalShowHide"></convert></widget>
     <widget name="quickselect" position="750,118" size="1125,750" backgroundColor="surface" foregroundColor="foreground" font="Regular;150" halign="center" transparent="1" valign="center" zPosition="5"/>
     <panel name="TemplateAllColorButtons_Automatic"/>
     <panel name="template_ok_exit"/>
