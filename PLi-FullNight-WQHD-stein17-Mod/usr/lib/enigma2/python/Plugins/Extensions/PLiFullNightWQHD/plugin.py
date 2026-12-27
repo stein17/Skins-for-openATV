@@ -352,10 +352,144 @@ class PLiFullNightWQHDChannelListSetup(Screen, ConfigListScreen):
 		self.close(False)
 
 
+_FN_CACHE_DIR = "/etc/enigma2/fullnight-git"
+_FN_DATES = {}
+_FN_RETRY = {}
+
+
+def _fnPackage():
+	wanted = "enigma2-plugin-skins-plifullnightwqhd-stein17-mod"
+	for path in ("/var/lib/opkg/status", "/usr/lib/opkg/status", "/var/opkg/status"):
+		try:
+			with open(path, encoding="utf-8", errors="replace") as status:
+				for line in status:
+					if line.strip() != "Package: " + wanted:
+						continue
+					fields = {}
+					for field in status:
+						if not field.strip():
+							break
+						if not field[0].isspace():
+							key, _, value = field.partition(":")
+							fields[key.lower()] = value.strip()
+					if fields.get("status", "installed").split()[-1:] == ["installed"] and fields.get("version"):
+						return fields
+		except OSError:
+			continue
+	return {}
+
+
+def _fnDay(value):
+	from time import localtime, strftime
+	try:
+		t = localtime(int(value))
+		return strftime("%d.%m.%Y", t) if t.tm_year >= 2000 else ""
+	except (ValueError, TypeError, OSError, OverflowError):
+		return ""
+
+
+def _fnLookup(ref):
+	# A shared advisory lock covers concurrent FHD/WQHD requests for the same SHA.
+	import os
+	import re
+	import time
+	if not re.fullmatch(r"[a-f0-9]{7,40}", ref):
+		return ""
+	if ref in _FN_DATES:
+		return _FN_DATES[ref]
+	lock = None
+	try:
+		base = os.path.join(_FN_CACHE_DIR, ref)
+		try:
+			import fcntl
+			os.makedirs(_FN_CACHE_DIR, mode=0o755, exist_ok=True)
+			lock = open(os.path.join(_FN_CACHE_DIR, ".lock"), "a")
+			fcntl.flock(lock, fcntl.LOCK_EX)
+		except (OSError, ImportError):
+			pass
+		if ref in _FN_DATES:
+			return _FN_DATES[ref]
+		try:
+			with open(base, encoding="ascii") as f:
+				sha, stamp = f.read(128).split()
+			if re.fullmatch(r"[0-9a-f]{40}", sha) and sha.startswith(ref) and _fnDay(stamp):
+				_FN_DATES[ref] = _fnDay(stamp)
+				return _FN_DATES[ref]
+		except (OSError, ValueError):
+			pass
+		if time.monotonic() < _FN_RETRY.get(ref, 0):
+			return ""
+		_FN_RETRY[ref] = time.monotonic() + 900
+		import calendar
+		import json
+		import ssl
+		from urllib.request import Request, urlopen
+		url = "https://api.github.com/repos/stein17/Skins-for-openATV/commits/" + ref + "?per_page=1"
+		request = Request(url, headers={"User-Agent": "PLiFullNight-Setup/1.0", "Accept": "application/vnd.github+json"})
+		with urlopen(request, timeout=6, context=ssl.create_default_context()) as response:
+			data = json.loads(response.read(2097152))
+		sha = data["sha"].lower()
+		if not re.fullmatch(r"[a-f0-9]{40}", sha) or not sha.startswith(ref):
+			return ""
+		stamp = calendar.timegm(time.strptime(data["commit"]["committer"]["date"], "%Y-%m-%dT%H:%M:%SZ"))
+		day = _fnDay(stamp)
+		if day:
+			_FN_DATES[ref] = day
+			_FN_RETRY.pop(ref, None)
+			try:
+				import tempfile
+				with tempfile.NamedTemporaryFile(dir=_FN_CACHE_DIR, mode="w", delete=False) as f:
+					f.write("%s %d\n" % (sha, stamp))
+				os.replace(f.name, base)
+			except (OSError, ImportError) as err:
+				print("[FullNight] Cache:", type(err).__name__)
+		return day
+	except Exception as err:
+		print("[FullNight] GitHub:", type(err).__name__, getattr(err, "code", ""))
+		return ""
+	finally:
+		if lock is not None:
+			lock.close()
+
+
+def _fnWorker(messages, de):
+	# No screen references or GUI changes in this worker.
+	import re
+	try:
+		fields = _fnPackage()
+		version = fields.get("version", "")
+		if not version:
+			return
+		match = re.match(r"^(?:\d+:)?([^+]+)\+git(\d+)(?=\+|-|$)", version)
+		head = "Version %s · Rev. %s" % match.groups() if match else "Version " + version
+		installed = _fnDay(fields.get("installed-time"))
+		details = (("\nInstalliert am " if de else "\nInstalled on ") + installed) if installed else ""
+		refs = re.findall(r"\+([0-9a-fA-F]{7,40})(?=\+|-|$)", version) if match else []
+		if refs:
+			ref = refs[-1].lower()
+			details += "\nGit: " + ref
+			pr = re.search(r"-(r[0-9.]+)$", version)
+			if pr:
+				details += (" · Paketrevision " if de else " · Package revision ") + pr.group(1)
+		messages.put((head, head + details))
+		if refs:
+			day = _fnLookup(ref)
+			if day:
+				head += (" · Stand " if de else " · As of ") + day
+				messages.put((head, head + details))
+	except Exception as err:
+		print("[FullNight] Package:", type(err).__name__)
+	finally:
+		messages.put(None)
+
+
 class PLiFullNightWQHDSetup(Screen, ConfigListScreen):
 	def __init__(self, session):
 		Screen.__init__(self, session)
 		self.setTitle(_("PLi FullNight WQHD Setup"))
+		self._fnAbout = ""
+		self["fnPackageVersion"] = StaticText("")
+		self.onLayoutFinish.append(self._fnStart)
 		self["key_red"] = StaticText(_("Cancel"))
 		self["key_green"] = StaticText(_("Save"))
 		self["key_yellow"] = StaticText(_("Defaults"))
@@ -733,10 +867,52 @@ class PLiFullNightWQHDSetup(Screen, ConfigListScreen):
 		self["config"].invalidateCurrent()
 		self.selectionChanged()
 
+	def _fnStart(self):
+		from Components.Language import language
+		from enigma import eTimer
+		from queue import Queue
+		from threading import Thread
+		self._fnMessages = Queue()
+		self._fnTimer = eTimer()
+		self._fnTimer.callback.append(self._fnRefresh)
+		self._fnTicks = 0
+		self.onClose.append(self._fnStop)
+		de = (language.getLanguage() or "").lower().startswith("de")
+		try:
+			Thread(target=_fnWorker, args=(self._fnMessages, de), daemon=True).start()
+			self._fnTimer.start(100, False)
+		except RuntimeError:
+			self._fnStop()
+
+	def _fnStop(self):
+		timer = getattr(self, "_fnTimer", None)
+		if timer is not None:
+			timer.stop()
+			timer.callback.remove(self._fnRefresh)
+			self._fnTimer = None
+
+	def _fnRefresh(self):
+		from queue import Empty
+		if getattr(self, "_fnTimer", None) is None:
+			return
+		self._fnTicks += 1
+		while True:
+			try:
+				item = self._fnMessages.get_nowait()
+			except Empty:
+				break
+			if item is None:
+				self._fnStop()
+				return
+			text, self._fnAbout = item
+			self["fnPackageVersion"].setText(text)
+		if self._fnTicks >= 200:
+			self._fnStop()
+
 	def keyAbout(self):
 		self.session.open(
 			MessageBox,
-			_("PLi FullNight WQHD by stein17\n\nA lightweight 2560 × 1440 OpenATV skin combining the original compact artwork and selectable classic layouts with native panels."),
+			_("PLi FullNight WQHD by stein17\n\nA lightweight 2560 × 1440 OpenATV skin combining the original compact artwork and selectable classic layouts with native panels.") + ("\n\n" + self._fnAbout if self._fnAbout else ""),
 			MessageBox.TYPE_INFO,
 		)
 
