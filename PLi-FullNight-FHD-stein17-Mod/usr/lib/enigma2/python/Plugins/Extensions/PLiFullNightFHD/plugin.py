@@ -13,7 +13,7 @@ from skin import parseColor
 
 from . import _
 from .screen_names import install as install_screen_name_overlay
-from .skinparts import preview_path, skinpart_choices, skinparts_bytes, write_skinparts
+from .skinparts import preview_path, skinpart_choices, skinparts_bytes, write_skinparts, sync_skinparts
 from .theme import ACCENTS, SELECTED_TEXT_COLORS, write_theme
 from .channel_colors import channel_color_rgb, write_channel_template_colors
 from .progress_theme import write_progress_theme
@@ -99,6 +99,7 @@ config.plugins.PLiFullNightFHD.progress_style = ConfigSelection(default="blue", 
 ])
 config.plugins.PLiFullNightFHD.gradients = ConfigYesNo(default=True)
 config.plugins.PLiFullNightFHD.screen_names = ConfigYesNo(default=False)
+config.plugins.PLiFullNightFHD.infobar_design = ConfigSelection(default="disabled", choices=skinpart_choices("infobar", _))
 config.plugins.PLiFullNightFHD.caid = ConfigSelection(default="disabled", choices=skinpart_choices("caid", _))
 config.plugins.PLiFullNightFHD.vpn = ConfigSelection(default="disabled", choices=skinpart_choices("vpn", _))
 config.plugins.PLiFullNightFHD.weather = ConfigSelection(default="disabled", choices=skinpart_choices("weather", _))
@@ -523,6 +524,7 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 		self.channel_colors_entry = getConfigListEntry("%s  >" % _("Channel list colors (new mode)"), ConfigNothing())
 		self.progress_entry = getConfigListEntry(_("Progress color"), config.plugins.PLiFullNightFHD.progress_style)
 		self.screen_names_entry = getConfigListEntry(_("Show screen names"), config.plugins.PLiFullNightFHD.screen_names)
+		self.infobar_design_entry = getConfigListEntry(_("InfoBar-Design"), config.plugins.PLiFullNightFHD.infobar_design)
 		self.caid_entry = getConfigListEntry(_("CAID information"), config.plugins.PLiFullNightFHD.caid)
 		self.poster_epg_entry = getConfigListEntry(_("e2MDB poster/backdrop in EPG"), config.plugins.PLiFullNightFHD.poster_epg)
 		self.poster_infobar_entry = getConfigListEntry(_("e2MDB poster/backdrop in infobar"), config.plugins.PLiFullNightFHD.poster_infobar)
@@ -530,7 +532,7 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 		self.weather_entry = getConfigListEntry(_("Weather in infobar"), config.plugins.PLiFullNightFHD.weather)
 		self.weather_animated_entry = getConfigListEntry(_("Animated weather icons"), config.plugins.PLiFullNightFHD.weather_animated)
 		self.entries = [
-			self.palette_entry, self.accent_entry, self.selected_text_entry, self.channel_list_entry, self.channel_colors_entry, self.progress_entry,
+			self.palette_entry, self.accent_entry, self.selected_text_entry, self.infobar_design_entry, self.channel_list_entry, self.channel_colors_entry, self.progress_entry,
 			 self.caid_entry, self.poster_epg_entry, self.poster_infobar_entry,
 			self.vpn_entry, self.weather_entry, self.weather_animated_entry, self.screen_names_entry,
 		]
@@ -564,6 +566,7 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 
 	def _refreshSkinpartChoices(self):
 		for config_name, category in (
+			("infobar_design", "infobar"),
 			("caid", "caid"),
 			("vpn", "vpn"),
 			("weather", "weather"),
@@ -599,6 +602,12 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 			description = _("Choose the global accent color. This does not change the selected-text color.")
 		elif current == self.selected_text_entry:
 			description = _("Choose the global text color used for selected list entries independently of the accent color.")
+		elif current == self.infobar_design_entry:
+			from Components.Language import language
+			if (language.getLanguage() or "").lower().startswith("de"):
+				description = "Mit links/rechts das InfoBar-Design wählen. Grün speichert. Standard stellt die ursprüngliche InfoBar wieder her."
+			else:
+				description = "Select the InfoBar design with left/right. Green saves. Standard restores the original InfoBar."
 		elif current == self.channel_list_entry:
 			description = _("Choose the channel-selection screen and matching service-list layout with the existing FullNight preview. OK opens the options.")
 		elif current == self.channel_colors_entry:
@@ -675,6 +684,7 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 
 	def _setSkinpartPreview(self, current):
 		mapping = {
+			self.infobar_design_entry: ("infobar", config.plugins.PLiFullNightFHD.infobar_design.value),
 			self.caid_entry: ("caid", config.plugins.PLiFullNightFHD.caid.value),
 			self.poster_epg_entry: ("poster_epg", config.plugins.PLiFullNightFHD.poster_epg.value),
 			self.poster_infobar_entry: ("poster_infobar", config.plugins.PLiFullNightFHD.poster_infobar.value),
@@ -699,7 +709,8 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 		except Exception as error:
 			print("[PLiFullNightFHDSetup] Skinpart preview failed: %s" % error)
 
-	def _e2MDBInstalled(self):
+	@staticmethod
+	def _e2MDBInstalled():
 		try:
 			from os.path import isfile
 			plugin_ok = any(isfile(E2MDB_PLUGIN_BASE + suffix) for suffix in (".py", ".pyc"))
@@ -708,7 +719,8 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 		except Exception:
 			return False
 
-	def _animatedWeatherInstalled(self):
+	@staticmethod
+	def _animatedWeatherInstalled():
 		try:
 			from os.path import isfile
 			return isfile(ANIMATED_WEATHER_RENDERER) and isfile(ANIMATED_WEATHER_PLUGIN)
@@ -790,14 +802,7 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 
 	def keySave(self):
 		try:
-			parts = {
-				"caid": config.plugins.PLiFullNightFHD.caid.value,
-				"poster_epg": config.plugins.PLiFullNightFHD.poster_epg.value,
-				"poster_infobar": config.plugins.PLiFullNightFHD.poster_infobar.value,
-				"vpn": config.plugins.PLiFullNightFHD.vpn.value,
-				"weather": config.plugins.PLiFullNightFHD.weather.value,
-				"weather_animated": config.plugins.PLiFullNightFHD.weather_animated.value,
-			}
+			parts = _selectedSkinparts()
 			if (parts["poster_epg"] != "disabled" or parts["poster_infobar"] != "disabled") and not self._e2MDBInstalled():
 				self.session.open(MessageBox, _("The e2MDB poster/backdrop skinparts require e2MDB and the E2MDBEventInfo converter. Please install/update e2MDB or disable the poster skinparts."), MessageBox.TYPE_ERROR)
 				return
@@ -927,8 +932,32 @@ class PLiFullNightFHDSetup(Screen, ConfigListScreen):
 		self.close()
 
 
+def _selectedSkinparts():
+	return {
+		"infobar": config.plugins.PLiFullNightFHD.infobar_design.value,
+		"caid": config.plugins.PLiFullNightFHD.caid.value,
+		"poster_epg": config.plugins.PLiFullNightFHD.poster_epg.value,
+		"poster_infobar": config.plugins.PLiFullNightFHD.poster_infobar.value,
+		"vpn": config.plugins.PLiFullNightFHD.vpn.value,
+		"weather": config.plugins.PLiFullNightFHD.weather.value,
+		"weather_animated": config.plugins.PLiFullNightFHD.weather_animated.value,
+	}
+
+
 def sessionstart(session, *args, **kwargs):
 	if config.skin.primary_skin.value == SKIN_ENTRY:
+		if kwargs.get("reason", 0) == 0:
+			try:
+				from skin import reloadSkins
+				parts = _selectedSkinparts()
+				if not PLiFullNightFHDSetup._e2MDBInstalled():
+					parts["poster_epg"] = parts["poster_infobar"] = "disabled"
+				if not PLiFullNightFHDSetup._animatedWeatherInstalled():
+					parts["weather_animated"] = "disabled"
+				if sync_skinparts(parts):
+					reloadSkins()
+			except Exception as error:
+				print("[FullNight] Skinpart sync failed: %s" % error)
 		install_screen_name_overlay(lambda: config.plugins.PLiFullNightFHD.screen_names.value)
 
 
