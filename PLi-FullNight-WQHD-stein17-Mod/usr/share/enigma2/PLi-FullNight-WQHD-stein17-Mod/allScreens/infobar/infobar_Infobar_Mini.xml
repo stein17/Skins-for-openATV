@@ -1,0 +1,31 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<skin>
+   <!-- Screen: InfoBar-Mini -->
+<screen position="0,0" size="2560,1440" name="InfoBarLite" flags="wfNoBorder" backgroundColor="transparent" ignoreWidgets="key_red,key_green,key_yellow,key_blue" resolution="2560,1440">
+  <eLabel position="48,1168" size="2464,224" backgroundColor="FullNightPanel" cornerRadius="16" zPosition="-1" />
+  <widget position="76,1203" size="216,129" source="session.CurrentService" render="Picon" alphatest="blend" scale="1" mode="infobar" zPosition="1">
+    <convert type="ServiceName">Reference</convert>
+  </widget>
+  <widget position="332,1188" size="1756,56" font="Regular;36" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" source="session.CurrentService" render="Label" backgroundColor="background">
+    <convert type="ServiceName">Name</convert>
+  </widget>
+  <widget position="332,1256" size="1756,64" font="Regular;44" foregroundColor="foreground" transparent="1" valign="center" noWrap="1" source="session.Event_Now" render="Label" backgroundColor="background">
+    <convert type="EventName">Name</convert>
+  </widget>
+  <widget position="2136,1256" size="336,56" font="Regular;36" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" halign="right" source="session.Event_Now" render="Label" backgroundColor="background">
+    <convert type="EventTime">Remaining</convert>
+    <convert type="RemainingToText">Default</convert>
+  </widget>
+  <widget position="2240,1188" size="232,56" font="Regular;40" foregroundColor="foreground" transparent="1" valign="center" noWrap="1" halign="right" source="global.CurrentTime" render="Label" backgroundColor="background">
+    <convert type="ClockToText">Default</convert>
+  </widget>
+  <widget position="332,1348" size="2140,8" source="session.Event_Now" render="PLiWQHDFullNightProgress" foregroundColor="FullNightProgressUser" backgroundColor="FullNightProgressBackground" borderColor="FullNightProgressBorder" borderWidth="1" cornerRadius="4">
+    <convert type="EventTime">Progress</convert>
+  </widget>
+  <widget position="2172,1204" size="24,24" source="session.RecordState" render="FixedLabel" text="" backgroundColor="red" cornerRadius="12">
+    <convert type="ConditionalShowHide">Blink</convert>
+  </widget>
+  <applet type="onLayoutFinish">from Plugins.Extensions.PLiFullNightWQHD.picon_refresh import prime_picons
+prime_picons(self)</applet>
+</screen>
+</skin>

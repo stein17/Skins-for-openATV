@@ -1,0 +1,49 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<skin>
+   <!-- Screen: InfoBarLite -->
+<screen position="0,0" size="2560,1440" name="InfoBar" flags="wfNoBorder" backgroundColor="transparent" ignoreWidgets="key_red,key_green,key_yellow,key_blue" resolution="2560,1440">
+  <eLabel position="48,1141" size="2464,251" backgroundColor="FullNightPanel" cornerRadius="16" zPosition="-1" />
+  <widget position="80,1179" size="293,176" source="session.CurrentService" render="Picon" alphatest="blend" scale="1" mode="infobar" zPosition="1">
+    <convert type="ServiceName">Reference</convert>
+  </widget>
+  <widget position="400,1160" size="1756,56" font="Regular;36" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" source="session.CurrentService" render="Label" backgroundColor="background">
+    <convert type="ServiceName">Name</convert>
+  </widget>
+  <widget position="707,1229" size="1547,64" font="Regular;44" foregroundColor="foreground" transparent="1" valign="center" noWrap="1" source="session.Event_Now" render="Label" backgroundColor="background">
+    <convert type="EventName">Name</convert>
+  </widget>
+  <widget position="707,1328" size="1547,59" font="Regular;40" borderWidth="3" borderColor="black" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" source="session.Event_Next" render="Label" backgroundColor="background">
+    <convert type="EventName">Name</convert>
+  </widget>
+  <widget position="707,1229" size="1547,64" font="Regular;44" borderWidth="3" borderColor="black" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" source="RdsDecoder" render="RunningText" zPosition="5" options="movetype=running,startdelay=900,steptime=60,step=2,direction=left,startpoint=0,wrap=1,always=0,repeat=2,oneshot=1" backgroundColor="background">
+    <convert type="PLiWQHDFullNightRdsInfo">RtpTextIfNoEvent</convert>
+  </widget>
+  <widget position="400,1235" size="296,56" font="Regular;40" borderWidth="3" borderColor="black" foregroundColor="foreground" transparent="1" valign="center" noWrap="1" source="session.Event_Now" render="Label" halign="left" backgroundColor="background">
+    <convert type="EventTime">Times</convert>
+    <convert type="ClockToText">Format:%H:%M</convert>
+  </widget>
+  <widget position="2269,1235" size="203,56" font="Regular;40" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" halign="right" source="session.Event_Now" render="Label" backgroundColor="background">
+    <convert type="EventTime">Remaining</convert>
+    <convert type="RemainingToText">Default</convert>
+  </widget>
+  <widget position="400,1328" size="296,59" font="Regular;40" borderWidth="3" borderColor="black" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" source="session.Event_Next" render="Label" backgroundColor="background" halign="left">
+    <convert type="EventTime">Times</convert>
+    <convert type="ClockToText">Format:%H:%M</convert>
+  </widget>
+  <widget position="2269,1328" size="203,59" font="Regular;40" borderWidth="3" borderColor="black" foregroundColor="secondary" transparent="1" valign="center" noWrap="1" halign="right" source="session.Event_Next" render="Label" backgroundColor="background">
+    <convert type="EventTime">Duration</convert>
+    <convert type="ClockToText">InMinutes</convert>
+  </widget>
+  <widget position="2227,1160" size="232,56" font="Regular;45" foregroundColor="foreground" transparent="1" valign="center" noWrap="1" halign="right" source="global.CurrentTime" render="Label" backgroundColor="background">
+    <convert type="ClockToText">Default</convert>
+  </widget>
+  <widget position="400,1307" size="2073,8" source="session.Event_Now" render="PLiWQHDFullNightProgress" foregroundColor="FullNightProgressUser" backgroundColor="FullNightProgressBackground" borderColor="FullNightProgressBorder" borderWidth="1" cornerRadius="4">
+    <convert type="EventTime">Progress</convert>
+  </widget>
+  <widget position="2172,1177" size="24,24" source="session.RecordState" render="FixedLabel" text="" backgroundColor="red" cornerRadius="12">
+    <convert type="ConditionalShowHide">Blink</convert>
+  </widget>
+  <applet type="onLayoutFinish">from Plugins.Extensions.PLiFullNightWQHD.picon_refresh import prime_picons
+prime_picons(self)</applet>
+</screen>
+</skin>
