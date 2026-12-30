@@ -644,6 +644,10 @@ class BLSglobals:
 			print(f"[BootlogoSwitcher] Speicherort nicht verfuegbar: {error}")
 			return False
 
+	def messageOnFirstExec(self, *args):
+		# No other screen can be opened while this one is still being created.
+		self.onFirstExecBegin.append(lambda: self.message(*args))
+
 	def message(self, text, error=False, timeout=7):
 		self.session.open(MessageBox, str(text), MessageBox.TYPE_ERROR if error else MessageBox.TYPE_INFO, timeout=timeout, close_on_any_key=True)
 
@@ -734,7 +738,7 @@ class BLSmain(Screen, BLSglobals):
 
 	def layoutFinished(self):
 		if not self.createStoragePaths():
-			self.message("Speicherpfad nicht verfuegbar. Bitte Einstellungen pruefen.", True)
+			self.messageOnFirstExec("Speicherpfad nicht verfuegbar. Bitte Einstellungen pruefen.", True)
 		try:
 			widget = self["preview"].instance
 			w = max(1, widget.size().width())
@@ -1408,7 +1412,7 @@ class BLSdownload(Screen, BLSglobals):
 
 	def layoutFinished(self):
 		if not self.createStoragePaths():
-			self.message("Speicherpfad nicht verfuegbar.", True)
+			self.messageOnFirstExec("Speicherpfad nicht verfuegbar.", True)
 		self.updateModeTexts("nach")
 		self.updateCurrentLogoLabel()
 		self["statusLabel"].setText("Online-Liste wird geladen …")
